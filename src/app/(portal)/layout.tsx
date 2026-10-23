@@ -8,6 +8,7 @@ import { resolveConsole } from "@/lib/menu-engine";
 import { getMenuOverridesForUser } from "@/lib/menu-overrides";
 import { getImpersonationSession } from "@/lib/impersonation";
 import ImpersonationBanner from "@/components/layout/ImpersonationBanner";
+import JobFairScanFab from "@/components/admin/JobFairScanFab";
 
 export default async function PortalLayout({ children }: { children: React.ReactNode }) {
   const session = await auth();
@@ -74,6 +75,7 @@ export default async function PortalLayout({ children }: { children: React.React
         <NotificationsLiveBridge />
         {children}
       </ConsoleShell>
+      {isAdmin && <JobFairScanFab />}
     </>
   );
 }

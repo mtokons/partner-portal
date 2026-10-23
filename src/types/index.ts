@@ -1909,6 +1909,36 @@ export interface B2BCompany {
 }
 
 // ============================================================
+// Job Fair Stakeholders (Job & Ausbildung segment — company leads
+// captured by staff at job fairs via business-card/poster scan)
+// ============================================================
+export type StakeholderSegment = "job" | "ausbildung" | "both";
+export type StakeholderStatus = "new" | "contacted" | "requirement-received" | "matched" | "onboarded" | "not-interested";
+
+export interface JobFairStakeholder {
+  id: string;
+  segment: StakeholderSegment;
+  sectors: string[];           // editable tags, e.g. ["IT","Nursing/Healthcare"]
+  companyName: string;
+  contactPersonName: string;
+  contactEmail: string;
+  contactPhone: string;
+  designation?: string;
+  address?: string;
+  city?: string;
+  website?: string;
+  eventName?: string;
+  eventDate?: string;
+  sourcePhotoPath?: string;    // drive path of the captured business card / poster photo
+  rawOcrText?: string;         // full Gemini transcription, for audit/debug
+  status: StakeholderStatus;
+  notes?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+// ============================================================
 // Project Partner Collaboration (e.g. GFA / GIZ Bangladesh TVET4RE)
 // ============================================================
 

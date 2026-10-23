@@ -51,3 +51,4 @@ ProjectPartner/geminiAPIKey.text
 FirebaseDetails/*.json
 SCCGFirebase.json
 *firebase-adminsdk*.json
+test-results/

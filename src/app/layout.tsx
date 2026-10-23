@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono, Inter, Outfit } from "next/font/google";
 import "./globals.css";
 import AuthContext from "@/components/providers/AuthContext";
@@ -39,6 +39,12 @@ export const metadata: Metadata = {
     shortcut: "/assets/sccg-logo.png",
     apple: "/assets/sccg-logo.png",
   },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
 };
 
 export default function RootLayout({
