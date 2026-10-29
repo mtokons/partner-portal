@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Package, CreditCard, AlertCircle, Banknote, LockKeyhole, ShieldCheck } from "lucide-react";
+import Link from "next/link";
+import { Package, CreditCard, AlertCircle, Banknote, LockKeyhole, ShieldCheck, UserCheck } from "lucide-react";
 import type { WorkflowCategory, CandidateService, CandidatePaymentStatus } from "@/types";
 import { WorkflowStepper } from "@/components/candidate/WorkflowStepper";
 import { CandidateStatusAdvancer } from "./CandidateStatusAdvancer";
@@ -174,34 +175,50 @@ export function ServiceWorkflowView({
           isAdmin={isAdmin}
           allowedNext={activeAllowed}
         />
-        {/* Primary workflow advancer — blocked if payment pending */}
-        {isAdmin && isPrimary && allowedTransitions.length > 0 && (
-          isPaymentPending ? (
-            <div className="flex items-center gap-2 text-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 rounded-xl px-4 py-3">
-              <LockKeyhole className="w-4 h-4 shrink-0" />
-              Status advancement is locked until initial payment is confirmed.
-            </div>
-          ) : (
-            <CandidateStatusAdvancer
-              candidateId={candidateId}
-              candidateName={candidateName}
-              currentStatus={candidateCurrentStatus}
-              allowedNext={allowedTransitions}
-            />
-          )
-        )}
-        {/* Per-service workflow advancer */}
-        {isAdmin && !isPrimary && isServiceOwnWorkflow && activeAllowed.length > 0 && selectedService && (
-          <ServiceStatusAdvancer
-            serviceId={selectedService.id}
-            serviceName={selectedService.serviceName}
-            candidateId={candidateId}
-            candidateName={candidateName}
-            currentStatus={activeStatus}
-            workflowCategory={activeCategory}
-            allowedNext={activeAllowed}
-          />
-        )}
+
+        {/* Bottom row of process flow: status advancer on the left + Assign Expert button in the bottom-right corner */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="flex-1 min-w-0">
+            {/* Primary workflow advancer — blocked if payment pending */}
+            {isAdmin && isPrimary && allowedTransitions.length > 0 && (
+              isPaymentPending ? (
+                <div className="flex items-center gap-2 text-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 rounded-xl px-4 py-3">
+                  <LockKeyhole className="w-4 h-4 shrink-0" />
+                  Status advancement is locked until initial payment is confirmed.
+                </div>
+              ) : (
+                <CandidateStatusAdvancer
+                  candidateId={candidateId}
+                  candidateName={candidateName}
+                  currentStatus={candidateCurrentStatus}
+                  allowedNext={allowedTransitions}
+                />
+              )
+            )}
+            {/* Per-service workflow advancer */}
+            {isAdmin && !isPrimary && isServiceOwnWorkflow && activeAllowed.length > 0 && selectedService && (
+              <ServiceStatusAdvancer
+                serviceId={selectedService.id}
+                serviceName={selectedService.serviceName}
+                candidateId={candidateId}
+                candidateName={candidateName}
+                currentStatus={activeStatus}
+                workflowCategory={activeCategory}
+                allowedNext={activeAllowed}
+              />
+            )}
+          </div>
+
+          {isAdmin && (
+            <Link
+              href={`/sccg/assign-expert?candidateId=${encodeURIComponent(candidateId)}`}
+              className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground shadow-xs hover:bg-primary/90 transition-colors"
+            >
+              <UserCheck className="w-3.5 h-3.5" />
+              Assign Expert
+            </Link>
+          )}
+        </div>
       </div>
 
       {/* Single Services Table */}

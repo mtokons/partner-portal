@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import type { CartItem, SessionUser, CoinWallet } from "@/types";
-import { createDirectOrderAction, getNextOrderNumberAction, checkCustomerEmailAction } from "../actions";
+import { createDirectOrderAction, getNextOrderNumberAction, checkCustomerEmailAction, validateGiftCardForCheckoutAction } from "../actions";
+import { Gift, X } from "lucide-react";
 import { fetchWalletsForCurrentUser } from "@/app/(shared)/wallets/actions";
 import { 
   ArrowLeft, CreditCard, ShieldCheck, Truck, 
@@ -25,6 +26,26 @@ export default function CheckoutPage() {
   const user = session?.user as SessionUser;
 
   const [cart, setCart] = useState<CartItem[]>([]);
+  const [giftCardInput, setGiftCardInput] = useState("");
+  const [giftCardPinInput, setGiftCardPinInput] = useState("");
+  const [giftCardChecking, setGiftCardChecking] = useState(false);
+  const [giftCardError, setGiftCardError] = useState<string | null>(null);
+  const [appliedGiftCard, setAppliedGiftCard] = useState<{ cardNumber: string; pin: string; balance: number } | null>(null);
+
+  async function handleApplyGiftCard() {
+    setGiftCardError(null);
+    setGiftCardChecking(true);
+    try {
+      const res = await validateGiftCardForCheckoutAction(giftCardInput, giftCardPinInput);
+      if (res.valid) {
+        setAppliedGiftCard({ cardNumber: res.cardNumber, pin: giftCardPinInput.trim(), balance: res.balance });
+      } else {
+        setGiftCardError(res.error);
+      }
+    } finally {
+      setGiftCardChecking(false);
+    }
+  }
   const [loading, setLoading] = useState(false);
   const [paymentStep, setPaymentStep] = useState<"idle" | "processing" | "verifying" | "success">("idle");
   const [error, setError] = useState<string | null>(null);
@@ -363,8 +384,9 @@ export default function CheckoutPage() {
   const perInstallmentBdt = milestoneAmountsBdt[0] || (installmentCount > 0 ? Math.round(remainingBdt / installmentCount) : 0);
 
   // Dynamic payable now according to selected plan
-  const payableNowEur = paymentPlan === "full" ? cartTotalEur : downPaymentEur;
-  const payableNowBdt = paymentPlan === "full" ? cartTotalBdt : downPaymentBdt;
+  const giftCardDiscountEur = appliedGiftCard ? Math.min(appliedGiftCard.balance, cartTotalEur) : 0;
+  const payableNowEur = Math.max(0, (paymentPlan === "full" ? cartTotalEur : downPaymentEur) - giftCardDiscountEur);
+  const payableNowBdt = Math.round(payableNowEur * effectiveBdtRate);
 
   // If installment is not supported for cart products, revert plan to full
   useEffect(() => {
@@ -441,6 +463,8 @@ export default function CheckoutPage() {
         liveRate: effectiveBdtRate,
         clientPassword: newPassword.trim() || undefined,
         allowExistingAccount,
+        giftCardCode: appliedGiftCard?.cardNumber,
+        giftCardPin: appliedGiftCard?.pin,
         notes: `Marketplace Booking | Country: ${country.trim()} | Contact: ${customerPhone || "N/A"}${paymentTiming === "later" ? " | Payment Option: Pay Later (Client will be contacted by representative)" : " | Payment Option: Pay Now"}`,
       });
 
@@ -1583,6 +1607,37 @@ export default function CheckoutPage() {
                   <Badge variant="outline" className="text-[10px] font-bold uppercase bg-slate-50">
                     {paymentPlan === "full" ? "Full Payment" : `Installment Plan (${installmentCount}x)`}
                   </Badge>
+                </div>
+
+                {/* Gift Card */}
+                <div className="mt-3 p-3 rounded-2xl border border-emerald-200 bg-emerald-50/60 space-y-2">
+                  <p className="text-[11px] font-black text-emerald-900 uppercase tracking-wider flex items-center gap-1.5">
+                    <Gift className="h-3.5 w-3.5" /> Have an SCCG Gift Card?
+                  </p>
+                  {appliedGiftCard ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="font-mono text-[11px] font-bold text-slate-800">{appliedGiftCard.cardNumber}</p>
+                        <p className="text-[10px] text-emerald-800">
+                          -€{giftCardDiscountEur.toLocaleString()} applied · €{(appliedGiftCard.balance - giftCardDiscountEur).toLocaleString()} remains on card
+                        </p>
+                      </div>
+                      <button type="button" onClick={() => setAppliedGiftCard(null)} className="text-slate-500 hover:text-rose-600" title="Remove gift card">
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex gap-2">
+                        <Input value={giftCardInput} onChange={(e) => setGiftCardInput(e.target.value)} placeholder="SCCG-GC-..." className="h-8 text-xs bg-white" />
+                        <Input value={giftCardPinInput} onChange={(e) => setGiftCardPinInput(e.target.value.replace(/\D/g, ""))} placeholder="PIN" type="password" maxLength={6} className="h-8 w-20 text-xs bg-white" />
+                      </div>
+                      <Button type="button" size="sm" disabled={giftCardChecking || !giftCardInput.trim() || !giftCardPinInput.trim()} onClick={handleApplyGiftCard} className="w-full h-8 text-xs bg-emerald-600 hover:bg-emerald-700 text-white">
+                        {giftCardChecking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Apply Gift Card"}
+                      </Button>
+                      {giftCardError && <p className="text-[10px] text-rose-600 font-semibold">{giftCardError}</p>}
+                    </>
+                  )}
                 </div>
 
                 {/* Highlighted Payable Now Box */}

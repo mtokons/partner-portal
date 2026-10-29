@@ -152,6 +152,7 @@ export async function CandidateDetail({ id, routeBase }: { id: string; routeBase
           {[
             ["Email", candidate.email],
             ["Phone", candidate.phone],
+            ["Candidate Type", candidate.candidateType || "—"],
             ["Date of Birth", candidate.dateOfBirth ? format(parseISO(candidate.dateOfBirth), "MMM d, yyyy") : "—"],
             ["Nationality", candidate.nationality],
             ["Country", candidate.country],

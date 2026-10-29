@@ -3,18 +3,20 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { sendPartnerOffer, deletePartnerOffer } from "../actions";
-import { Send, Trash2 } from "lucide-react";
+import { Send, Trash2, MessageCircle } from "lucide-react";
 
 export default function OfferActionButtons({ offerId, status }: { offerId: string; status: string }) {
   const router = useRouter();
   const [sending, setSending] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [waLink, setWaLink] = useState<string | null>(null);
 
   async function handleSend() {
-    if (!confirm("Send this offer to the client via email?")) return;
+    if (!confirm("Send this offer to the client via Email & WhatsApp?")) return;
     setSending(true);
     try {
-      await sendPartnerOffer(offerId);
+      const res = await sendPartnerOffer(offerId);
+      if (res?.waLink) setWaLink(res.waLink);
       router.refresh();
     } catch (err) {
       alert(err instanceof Error ? err.message : "Failed to send");
@@ -37,7 +39,7 @@ export default function OfferActionButtons({ offerId, status }: { offerId: strin
   }
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-2 flex-wrap">
       {status === "draft" && (
         <>
           <button
@@ -46,7 +48,7 @@ export default function OfferActionButtons({ offerId, status }: { offerId: strin
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-50 transition-colors"
           >
             <Send className="w-3.5 h-3.5" />
-            {sending ? "Sending..." : "Send to Client"}
+            {sending ? "Sending..." : "Send via Email & WhatsApp"}
           </button>
           <button
             onClick={handleDelete}
@@ -57,6 +59,17 @@ export default function OfferActionButtons({ offerId, status }: { offerId: strin
             {deleting ? "Deleting..." : "Delete"}
           </button>
         </>
+      )}
+      {waLink && (
+        <a
+          href={waLink}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#25D366] text-white text-sm font-medium hover:bg-[#1ebe5d] transition-colors"
+        >
+          <MessageCircle className="w-3.5 h-3.5" />
+          Open WhatsApp Chat
+        </a>
       )}
     </div>
   );

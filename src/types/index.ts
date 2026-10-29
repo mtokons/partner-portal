@@ -401,6 +401,7 @@ export interface Session {
   notes?: string;
   expertNotes?: string;
   attachmentUrl?: string;
+  sessionTitle?: string;
   candidateType?: "Student Visa" | "Ausbildung" | "Opportunity Card" | string;
   sessionDetailsOverride?: string;
   customerRating?: number; // 1–5
@@ -634,7 +635,7 @@ export interface Payout {
 }
 
 /** Withdrawal Request — Expert payouts */
-export type WithdrawalStatus = "drafted" | "requested" | "under review" | "approved" | "paid";
+export type WithdrawalStatus = "drafted" | "requested" | "under review" | "approved" | "paid" | "rejected";
 
 export interface WithdrawalRequest {
   id: string;
@@ -646,6 +647,9 @@ export interface WithdrawalRequest {
   paymentMethodType: "bank_transfer" | "ewallet";
   paymentMethodDetails: string;
   notes?: string;
+  adminComment?: string;
+  paymentReference?: string;
+  processedBy?: string;
   requestedAt: string;
   processedAt?: string;
 }
@@ -1737,6 +1741,8 @@ export type CandidatePaymentStatus =
   | "fully-paid"
   | "refunded";
 
+export type CandidateType = "Ausbildung" | "Job searching" | "Student";
+
 export interface Candidate {
   id: string;
   sccgId: string;
@@ -1744,6 +1750,7 @@ export interface Candidate {
   partnerId: string;
   partnerName?: string;
   workflowCategory: WorkflowCategory;
+  candidateType?: CandidateType | string;
   currentStatus: CandidateStatus;
   fullName: string;
   dateOfBirth: string;

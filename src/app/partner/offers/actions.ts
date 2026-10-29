@@ -331,10 +331,12 @@ export async function sendPartnerOffer(offerId: string) {
     // Non-blocking
   }
 
-  // ── Send rich offer email ────────────────────────────────────────────────
+  // ── Send rich offer email + WhatsApp notification ─────────────────────────
+  let waLink: string | undefined;
   try {
     if (offer.clientEmail) {
       const { sendEmailViaGraph, buildPartnerOfferEmail } = await import("@/lib/email");
+      const { sendWhatsAppNotification } = await import("@/lib/whatsapp");
       const { subject, htmlBody } = buildPartnerOfferEmail({
         candidateName: offer.clientName || "Candidate",
         candidateEmail: offer.clientEmail,
@@ -370,13 +372,21 @@ export async function sendPartnerOffer(offerId: string) {
             }
           : {}),
       });
+      const waRes = await sendWhatsAppNotification({
+        toEmail: offer.clientEmail,
+        toName: offer.clientName,
+        subject,
+        htmlBody,
+        skipApiSend: true,
+      });
+      waLink = waRes.waLink;
     }
   } catch {
     // Email is non-blocking
   }
 
   revalidatePath("/partner/offers");
-  return { success: true };
+  return { success: true, waLink };
 }
 
 export async function deletePartnerOffer(offerId: string) {

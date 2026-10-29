@@ -26,13 +26,18 @@ export default async function ExpertDashboardPage() {
   // 1. Fetch data from SharePoint and Firestore
   let [[expert, sessions, payments], rate, dbProfile] = await Promise.all([
     Promise.all([
-      getExpertById(user.id),
-      getSessionsByExpert(user.id),
-      getExpertPayments(user.id),
+      getExpertById(user.expertId || user.id),
+      getSessionsByExpert(user.expertId || user.id, user.email, user.name),
+      getExpertPayments(user.expertId || user.id),
     ]),
     loadRate(),
     getAdminFirestore().collection("users").doc(user.id).get().then(s => s.data()),
   ]);
+
+  if (!expert && user.email) {
+    const { getExpertByEmail } = await import("@/lib/sharepoint");
+    expert = await getExpertByEmail(user.email);
+  }
 
   // 1b. Auto-provision if missing in SharePoint (Bypass manual review)
   if (!expert) {
@@ -99,10 +104,16 @@ export default async function ExpertDashboardPage() {
   const scheduled = sessions.filter((s) => s.status === "scheduled").length;
   const pending = sessions.filter((s) => s.status === "pending").length;
 
-  // Earnings stats
-  const totalEarned = payments.filter((p) => p.status === "paid").reduce((sum, p) => sum + p.amount, 0);
-  const pendingApproval = payments.filter((p) => p.status === "eligible").reduce((sum, p) => sum + p.amount, 0);
-  const approved = payments.filter((p) => p.status === "approved").reduce((sum, p) => sum + p.amount, 0);
+  // Honorarium Earnings stats (2,000 BDT per completed session)
+  const HONORARIUM_BDT = 2000;
+  const totalHonorariumBdt = completed * HONORARIUM_BDT;
+  const totalEarned = payments.filter((p) => p.status === "paid").reduce((sum, p) => sum + (p.amount || HONORARIUM_BDT), 0);
+  const pendingApproval = payments.filter((p) => p.status === "eligible").reduce((sum, p) => sum + (p.amount || HONORARIUM_BDT), 0);
+  const approved = Math.max(
+    payments.filter((p) => p.status === "approved").reduce((sum, p) => sum + (p.amount || HONORARIUM_BDT), 0),
+    Math.max(0, totalHonorariumBdt - totalEarned - pendingApproval)
+  );
+  const fmtHonorarium = (n: number) => `৳${Number(n || 0).toLocaleString("en-IN")} BDT`;
 
   // Upcoming sessions
   const upcomingSessions = sessions.filter((s) => s.status === "scheduled").slice(0, 5);
@@ -148,29 +159,29 @@ export default async function ExpertDashboardPage() {
         <Link href="/expert/payments" className="block group focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-lg">
           <Card className="transition-all duration-200 hover:shadow-lg hover:border-gray-400 hover:scale-[1.01] cursor-pointer">
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-gray-500 group-hover:text-gray-900 transition-colors">Total Earned</CardTitle>
+              <CardTitle className="text-sm font-medium text-gray-500 group-hover:text-gray-900 transition-colors">Total Honorarium</CardTitle>
             </CardHeader>
-            <CardContent><p className="text-2xl font-bold text-gray-900">{fmt(totalEarned, rate)}</p></CardContent>
+            <CardContent><p className="text-2xl font-bold text-gray-900">{fmtHonorarium(totalHonorariumBdt)}</p></CardContent>
           </Card>
         </Link>
       </div>
 
       {/* Earnings Summary */}
       <Card>
-        <CardHeader><CardTitle>Earnings Summary</CardTitle></CardHeader>
+        <CardHeader><CardTitle>Earnings Summary (৳2,000 BDT / Session)</CardTitle></CardHeader>
         <CardContent>
           <div className="grid grid-cols-3 gap-4">
             <div className="bg-yellow-50 rounded-lg p-4">
               <p className="text-xs text-yellow-700 font-medium">Awaiting Approval</p>
-              <p className="text-xl font-bold text-yellow-800 mt-1">{fmt(pendingApproval, rate)}</p>
+              <p className="text-xl font-bold text-yellow-800 mt-1">{fmtHonorarium(pendingApproval)}</p>
             </div>
             <div className="bg-blue-50 rounded-lg p-4">
-              <p className="text-xs text-blue-700 font-medium">Approved</p>
-              <p className="text-xl font-bold text-blue-800 mt-1">{fmt(approved, rate)}</p>
+              <p className="text-xs text-blue-700 font-medium">Approved / Available</p>
+              <p className="text-xl font-bold text-blue-800 mt-1">{fmtHonorarium(approved)}</p>
             </div>
             <div className="bg-green-50 rounded-lg p-4">
               <p className="text-xs text-green-700 font-medium">Paid Out</p>
-              <p className="text-xl font-bold text-green-800 mt-1">{fmt(totalEarned, rate)}</p>
+              <p className="text-xl font-bold text-green-800 mt-1">{fmtHonorarium(totalEarned)}</p>
             </div>
           </div>
         </CardContent>

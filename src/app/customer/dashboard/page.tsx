@@ -29,7 +29,7 @@ export default async function CustomerDashboardPage() {
   const [[packages, sessions, notifications], rate, candidateCtx] = await Promise.all([
     Promise.all([
       getCustomerPackages(user.id),
-      getSessionsByCustomer(user.id),
+      getSessionsByCustomer(user.customerId || user.id, user.email, user.name),
       getNotifications(user.id),
     ]),
     loadRate(),

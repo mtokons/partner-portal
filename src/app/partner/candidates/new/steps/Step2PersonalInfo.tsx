@@ -17,8 +17,14 @@ interface Step2PersonalInfoProps {
 }
 
 const REQUIRED: (keyof PersonalInfo)[] = [
-  "fullName", "email", "phone", "nationality", "country",
+  "fullName", "email", "phone", "nationality", "country", "candidateType",
 ];
+
+const CANDIDATE_TYPES = [
+  { value: "Ausbildung", label: "Ausbildung", workflow: "Ausbildung" as WorkflowCategory },
+  { value: "Job searching", label: "Job searching", workflow: "Opportunity Card" as WorkflowCategory },
+  { value: "Student", label: "Student", workflow: "Student" as WorkflowCategory },
+] as const;
 
 export function Step2PersonalInfo({ initialData, products, isExistingCandidate, onNext, onBack }: Step2PersonalInfoProps) {
   const categories = useMemo(() => {
@@ -28,6 +34,7 @@ export function Step2PersonalInfo({ initialData, products, isExistingCandidate, 
 
   const [form, setForm] = useState<PersonalInfo>(() => ({
     ...initialData,
+    candidateType: initialData.candidateType || "Ausbildung",
     workflowCategory: initialData.workflowCategory || categories[0],
   }));
   const [errors, setErrors] = useState<Partial<Record<keyof PersonalInfo, string>>>({});
@@ -142,6 +149,34 @@ export function Step2PersonalInfo({ initialData, products, isExistingCandidate, 
         {field("Country of Residence", "country", "text", "Bangladesh")}
         {field("Passport Number", "passportNumber", "text", "A0000000")}
         {field("National ID", "nationalId", "text")}
+        <div>
+          <label className="block text-sm font-medium mb-1">
+            Candidate Type<span className="text-red-500 ml-0.5">*</span>
+          </label>
+          <select
+            value={form.candidateType || "Ausbildung"}
+            onChange={(e) => {
+              const selectedType = e.target.value;
+              const match = CANDIDATE_TYPES.find((t) => t.value === selectedType);
+              setForm((prev) => ({
+                ...prev,
+                candidateType: selectedType,
+                workflowCategory: match ? match.workflow : prev.workflowCategory,
+              }));
+              if (errors.candidateType) setErrors((prev) => ({ ...prev, candidateType: undefined }));
+            }}
+            className={`w-full px-3 py-2 rounded-xl border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 ${
+              errors.candidateType ? "border-red-400" : ""
+            }`}
+          >
+            {CANDIDATE_TYPES.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          {errors.candidateType && <p className="text-xs text-red-500 mt-0.5">{errors.candidateType}</p>}
+        </div>
       </div>
 
       <div>

@@ -259,6 +259,7 @@ export async function getCandidateOrdersAction(candidateId: string): Promise<{
 export interface WizardCandidateInput {
   partnerId: string;
   workflowCategory: WorkflowCategory;
+  candidateType?: string;
   fullName: string;
   dateOfBirth: string;
   email: string;
@@ -337,6 +338,7 @@ export async function finalizeRegistrationAction(
       partnerId,
       partnerName: isDirectSale ? "SCCG Direct" : (partner?.company || partner?.name),
       workflowCategory: state.workflowCategory,
+      candidateType: state.candidateType,
       currentStatus: "REGISTERED",
       fullName: state.fullName,
       dateOfBirth: state.dateOfBirth,

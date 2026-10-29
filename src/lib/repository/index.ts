@@ -13,7 +13,7 @@ import {
   getCoinWallet, createCoinWallet, updateWalletBalance, getWalletTransactions, createCoinTransaction,
   getReferrals, createReferral, updateReferral,
   getPayouts, createPayout, updatePayoutStatus,
-  getExpertPayments, approveExpertPayment, markExpertPaymentPaid,
+  getExpertPayments, approveExpertPayment, markExpertPaymentPaid, updateExpertPaymentRecord,
   getCertificates, createCertificate, getCertificateByCode,
   getCandidates, getCandidateById, createCandidate, updateCandidate, advanceCandidateStatus,
   getCandidateServices, createCandidateService, deleteCandidateServices,
@@ -260,6 +260,18 @@ export const Repository = {
     },
     async markPaid(id: string): Promise<void> {
       return markExpertPaymentPaid(id);
+    },
+    async update(
+      id: string,
+      updates: {
+        status?: ExpertPayment["status"];
+        notes?: string;
+        amount?: number;
+        currency?: string;
+        adminId?: string;
+      }
+    ): Promise<void> {
+      return updateExpertPaymentRecord(id, updates);
     },
   },
 

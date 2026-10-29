@@ -1,3 +1,10 @@
-import WalletsPage from "@/app/(shared)/wallets/page";
+import { getGiftCards } from "@/lib/sharepoint";
+import { AdminGiftCardsClient } from "./AdminGiftCardsClient";
 
-export default WalletsPage;
+export const dynamic = "force-dynamic";
+
+export default async function AdminGiftCardsPage() {
+  const cards = await getGiftCards().catch(() => []);
+  return <AdminGiftCardsClient initialCards={cards} />;
+}
+

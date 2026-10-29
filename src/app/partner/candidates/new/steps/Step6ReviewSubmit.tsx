@@ -79,6 +79,7 @@ export function Step6ReviewSubmit({
         result = await finalizeRegistrationAction({
             partnerId: state.selectedPartnerId || partnerId,
             workflowCategory: personalInfo.workflowCategory,
+            candidateType: personalInfo.candidateType,
             fullName: personalInfo.fullName,
             dateOfBirth: personalInfo.dateOfBirth,
             email: personalInfo.email,
@@ -126,6 +127,11 @@ export function Step6ReviewSubmit({
           <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-muted-foreground">
             <span>Name</span><span className="text-foreground font-medium">{personalInfo.fullName}</span>
             <span>Email</span><span className="text-foreground">{personalInfo.email}</span>
+            {personalInfo.candidateType && (
+              <>
+                <span>Candidate Type</span><span className="text-foreground font-medium">{personalInfo.candidateType}</span>
+              </>
+            )}
             <span>Category</span><span className="text-foreground">{personalInfo.workflowCategory}</span>
             <span>Country</span><span className="text-foreground">{personalInfo.country}</span>
           </div>

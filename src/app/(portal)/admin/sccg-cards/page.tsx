@@ -1,3 +1,2 @@
-import WalletsPage from "@/app/(shared)/wallets/page";
+export { default, dynamic } from "../gift-cards/page";
 
-export default WalletsPage;

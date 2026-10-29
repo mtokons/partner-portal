@@ -136,8 +136,14 @@ export default function Header({
   }));
 
   async function handleLogout() {
-    await firebaseLogout();
-    await signOut({ callbackUrl: "/login?switch=true" });
+    try {
+      await firebaseLogout();
+    } catch {}
+    try {
+      await signOut({ callbackUrl: "/login?switch=true" });
+    } catch {
+      window.location.href = "/login?switch=true";
+    }
   }
 
   return (

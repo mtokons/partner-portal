@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import { Send, CheckCircle2, XCircle, Trash2, ArrowRightCircle, Mail, Download } from "lucide-react";
+import { Send, CheckCircle2, XCircle, Trash2, ArrowRightCircle, Mail, Download, MessageCircle } from "lucide-react";
 import type { SalesOffer } from "@/types";
 import {
   updateOfferStatusAction,
@@ -15,14 +15,20 @@ import {
 export default function OfferActions({ offer }: { offer: SalesOffer }) {
   const router = useRouter();
   const [loading, setLoading] = useState<string | null>(null);
+  const [waLink, setWaLink] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   async function handleAction(action: string) {
     setLoading(action);
     try {
-      let result;
+      let result: any;
       switch (action) {
         case "send-email":
           result = await sendOfferEmailAction(offer.id);
+          if (result?.success) {
+            setStatusMsg("Offer sent via Email & WhatsApp notification!");
+            if (result.waLink) setWaLink(result.waLink);
+          }
           break;
         case "accept":
           result = await updateOfferStatusAction(offer.id, "accepted");
@@ -56,7 +62,7 @@ export default function OfferActions({ offer }: { offer: SalesOffer }) {
   }
 
   return (
-    <div className="flex flex-wrap gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       {/* Download PDF */}
       <Button
         variant="outline"
@@ -68,7 +74,7 @@ export default function OfferActions({ offer }: { offer: SalesOffer }) {
         Download PDF
       </Button>
 
-      {/* Send Email with Accept/Reject buttons */}
+      {/* Send Email + WhatsApp */}
       {(offer.status === "draft" || offer.status === "sent") && (
         <Button
           variant="outline"
@@ -78,8 +84,24 @@ export default function OfferActions({ offer }: { offer: SalesOffer }) {
           className="gap-1"
         >
           <Mail className="h-4 w-4" />
-          {loading === "send-email" ? "Sending..." : "Send Email"}
+          {loading === "send-email" ? "Sending..." : "Send Email & WhatsApp"}
         </Button>
+      )}
+
+      {waLink && (
+        <a
+          href={waLink}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 rounded-md bg-[#25D366] text-white px-3 py-1.5 text-xs font-bold shadow-xs hover:bg-[#1ebe5d] transition-colors"
+        >
+          <MessageCircle className="h-3.5 w-3.5" />
+          Open WhatsApp Chat
+        </a>
+      )}
+
+      {statusMsg && !waLink && (
+        <span className="text-xs font-semibold text-emerald-600">{statusMsg}</span>
       )}
 
       {/* Accept (manual — in case client accepts verbally) */}

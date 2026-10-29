@@ -8,10 +8,56 @@ import {
   createCustomerPackage, createGiftCard, generateGiftCardNumber,
   getCoinWallet, updateCoinWallet, createCoinTransaction,
   createCustomer, getCustomerByEmail, getPartnerByEmail, createPartner,
-  getSalesOrderById, getSalesOrderItems
+  getSalesOrderById, getSalesOrderItems,
+  getGiftCardByNumber, updateGiftCard, createGiftCardTransaction
 } from "@/lib/sharepoint";
+import { verifyPin } from "@/lib/pin";
 import { sendEmailViaGraph } from "@/lib/email";
 import { revalidatePath } from "next/cache";
+import type { SccgCard } from "@/types";
+
+const MAX_GIFT_CARD_PIN_ATTEMPTS = 5;
+
+async function verifyGiftCardForCheckout(cardNumber: string, pin: string): Promise<SccgCard> {
+  const cleanNumber = (cardNumber || "").trim().toUpperCase();
+  const cleanPin = (pin || "").trim();
+  if (!cleanNumber || !cleanPin) throw new Error("Please enter both the Gift Card number and PIN.");
+
+  const card = await getGiftCardByNumber(cleanNumber);
+  if (!card) throw new Error("Gift card not found. Please check the card number.");
+  if ((card.pinAttempts || 0) >= MAX_GIFT_CARD_PIN_ATTEMPTS) {
+    throw new Error("This gift card is locked due to too many wrong PIN attempts. Please contact SCCG support.");
+  }
+
+  const pinOk = verifyPin(cleanPin, card.pinHash) || (!!card.qrCodeData && cleanPin === card.qrCodeData);
+  if (!pinOk) {
+    await updateGiftCard(card.id, { pinAttempts: (card.pinAttempts || 0) + 1 }).catch(() => {});
+    throw new Error("Incorrect gift card PIN.");
+  }
+  if (card.status !== "active") throw new Error(`This gift card is ${card.status} and cannot be used.`);
+  if (card.expiresAt && new Date(card.expiresAt).getTime() < Date.now()) {
+    throw new Error("This gift card has expired.");
+  }
+  const balance = card.currentBalance ?? card.balance ?? 0;
+  if (balance <= 0) throw new Error("This gift card has no remaining balance.");
+  return card;
+}
+
+export async function validateGiftCardForCheckoutAction(cardNumber: string, pin: string) {
+  try {
+    const card = await verifyGiftCardForCheckout(cardNumber, pin);
+    if (card.pinAttempts) await updateGiftCard(card.id, { pinAttempts: 0 }).catch(() => {});
+    return {
+      valid: true as const,
+      cardNumber: card.cardNumber,
+      balance: card.currentBalance ?? card.balance ?? 0,
+      currency: card.currency || "EUR",
+      issuedToName: card.issuedToName || card.clientName || "",
+    };
+  } catch (err) {
+    return { valid: false as const, error: err instanceof Error ? err.message : "Invalid gift card" };
+  }
+}
 
 export async function createDirectOrderAction(data: {
   items: Array<{ productId: string; productName: string; quantity: number; unitPrice: number }>;
@@ -34,18 +80,29 @@ export async function createDirectOrderAction(data: {
   liveRate?: number;
   clientPassword?: string;
   allowExistingAccount?: boolean;
+  giftCardCode?: string;
+  giftCardPin?: string;
 }) {
   const session = await getEffectiveSession();
   const user = session?.user as SessionUser | undefined;
 
   const orderNumber = await generateOrderNumber();
   const subtotal = data.items.reduce((s, i) => s + i.quantity * i.unitPrice, 0);
-  const totalAmount = subtotal; // Simpler for marketplace direct buy
   const now = new Date().toISOString();
+
+  // Gift card validation (deduction is applied after the order is created)
+  let giftCard: SccgCard | null = null;
+  let giftCardDiscount = 0;
+  if (data.giftCardCode?.trim()) {
+    giftCard = await verifyGiftCardForCheckout(data.giftCardCode, data.giftCardPin || "");
+    giftCardDiscount = Math.min(giftCard.currentBalance ?? giftCard.balance ?? 0, subtotal);
+  }
+  const totalAmount = Math.max(0, subtotal - giftCardDiscount);
+  const coveredByGiftCard = giftCard !== null && totalAmount === 0;
   const paymentMethod = data.paymentMethod || "paypal";
   const bdTransferType = data.bdTransferType || "bkash";
   const paymentPlan = data.paymentPlan || "full";
-  const isCoinPayment = paymentMethod === "coin";
+  const isCoinPayment = paymentMethod === "coin" && !coveredByGiftCard;
   const trimmedReference = data.reference?.trim() || "";
   const country = data.country?.trim() || "Bangladesh";
   const isBangladesh = country.toLowerCase() === "bangladesh";
@@ -197,6 +254,7 @@ export async function createDirectOrderAction(data: {
       `Payment Timing: ${isPayLater ? "Pay Later (Request Submitted - Representative will contact soon)" : "Pay Now (Representative will verify and contact soon)"}`,
       `Payment Plan: ${planDescription}`,
       `Payment Channel: ${channelDescription}`,
+      ...(giftCard ? [`Gift Card Applied: ${giftCard.cardNumber} (-€${giftCardDiscount.toFixed(2)} of subtotal €${subtotal.toFixed(2)})${coveredByGiftCard ? " — order fully covered by gift card" : ""}`] : []),
       `Payment Reference / TrxID: ${isPayLater ? "N/A (Pay Later Reservation)" : trimmedReference || "N/A"}`,
       `Payment Status: ${isPayLater ? "Pending Representative Contact & Invoice" : "Pending Admin Verification"}`,
       `Verification Note: ${isPayLater ? "SCCG representative will contact client soon to arrange payment and consultation." : "SCCG Admin will confirm payment via banking system upon receipt. Representative will contact client soon."}`,
@@ -217,6 +275,36 @@ export async function createDirectOrderAction(data: {
       unitPrice: item.unitPrice,
       totalPrice: item.quantity * item.unitPrice,
     });
+  }
+
+  // 2.1 Deduct gift card balance
+  if (giftCard && giftCardDiscount > 0) {
+    const prevBalance = giftCard.currentBalance ?? giftCard.balance ?? 0;
+    const newBalance = Math.round((prevBalance - giftCardDiscount) * 100) / 100;
+    await updateGiftCard(giftCard.id, {
+      currentBalance: newBalance,
+      balance: newBalance,
+      status: newBalance <= 0 ? "depleted" : "active",
+      pinAttempts: 0,
+      lastUsedAt: now,
+    });
+    try {
+      await createGiftCardTransaction({
+        sccgCardId: giftCard.id,
+        giftCardId: giftCard.id,
+        transactionType: "redeem",
+        type: "redeem",
+        amount: -giftCardDiscount,
+        runningBalance: newBalance,
+        balanceAfter: newBalance,
+        orderId: order.id,
+        description: `Applied to Marketplace Order ${orderNumber}`,
+        createdAt: now,
+        createdBy: user?.id || cleanEmail || "guest",
+      } as any);
+    } catch (txErr) {
+      console.warn("Gift card transaction log failed:", txErr);
+    }
   }
 
   // 3. Dispatch Detailed Booking Confirmation Email to Client & CC service@mysccg.de
@@ -479,6 +567,10 @@ export async function createDirectOrderAction(data: {
               ${itemsHtml}
             </tbody>
             <tfoot>
+              ${giftCard ? `<tr>
+                <td colspan="2" style="padding: 8px 12px; text-align: right; color: #059669;">Gift Card ${giftCard.cardNumber}:</td>
+                <td style="padding: 8px 12px; text-align: right; font-weight: 700; color: #059669;">-€${giftCardDiscount.toLocaleString()}</td>
+              </tr>` : ""}
               <tr>
                 <td colspan="2" style="padding: 12px; font-weight: bold; text-align: right;">Total Order Value:</td>
                 <td style="padding: 12px; font-weight: 800; text-align: right; font-size: 15px; color: #0F4C81;">€${totalAmount.toLocaleString()}</td>
@@ -616,9 +708,11 @@ export async function createDirectOrderAction(data: {
     success: true,
     orderId: order.id,
     orderNumber,
-    requiresVerification: !isCoinPayment,
+    requiresVerification: !isCoinPayment && !coveredByGiftCard,
     paymentMethod,
     paymentPlan,
+    giftCardDiscount,
+    totalAmount,
     invoiceId: isCoinPayment ? order.id : undefined,
   };
 }

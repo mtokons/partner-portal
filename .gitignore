@@ -52,3 +52,7 @@ FirebaseDetails/*.json
 SCCGFirebase.json
 *firebase-adminsdk*.json
 test-results/
+
+# Locally issued gift cards (contain live PINs) and test artifacts
+scratch/gift-cards-issued/
+scratch/.e2e-tmp/

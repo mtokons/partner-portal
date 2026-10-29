@@ -32,37 +32,27 @@ export async function fetchAssignExpertDataAction(): Promise<{
       })
     );
 
-    const packages: AssignExpertPackageRow[] = [];
-    for (const { candidate, services } of candidatesWithServices) {
-      for (const service of services) {
-        if (service.packageType === "all-inclusive" || service.packageType === "premium-bundle" || service.serviceName.toLowerCase().includes("ausbildung") || service.serviceName.toLowerCase().includes("visa") || service.serviceName.toLowerCase().includes("card")) {
-          packages.push({
-            id: candidate.id, // Using candidate.id so we group sessions by candidate
-            customerId: candidate.id,
-            customerName: candidate.fullName,
-            partnerId: candidate.partnerId,
-            servicePackageId: service.servicePricingId,
-            packageName: service.serviceName,
-            status: "active",
-            completedSessions: 0,
-            totalSessions: 5, // Default for these services
-            totalAmount: service.totalPrice,
-            amountPaid: 0,
-            createdAt: candidate.createdAt,
-            workflowCategory: candidate.workflowCategory,
-            sessionCount: 5,
-          } as AssignExpertPackageRow);
-        }
-      }
-    }
-
-    // Filter duplicates if a candidate has multiple matching services
-    const uniquePackages = Array.from(new Map(packages.map(p => [p.id, p])).values());
+    const packages: AssignExpertPackageRow[] = candidatesWithServices.map(({ candidate, services }) => ({
+      id: candidate.id,
+      customerId: candidate.id,
+      customerName: candidate.fullName,
+      partnerId: candidate.partnerId,
+      servicePackageId: services[0]?.servicePricingId || "",
+      packageName: services.map((service) => service.serviceName).join(", ") || "No registered service",
+      status: "active",
+      completedSessions: 0,
+      totalSessions: 5,
+      totalAmount: services.reduce((total, service) => total + service.totalPrice, 0),
+      amountPaid: 0,
+      createdAt: candidate.createdAt,
+      workflowCategory: candidate.workflowCategory,
+      sessionCount: 5,
+    }));
 
     return {
       success: true,
       data: {
-        packages: uniquePackages,
+        packages,
         experts: experts.filter((e) => e.status !== "inactive"),
       },
     };
@@ -167,7 +157,7 @@ export async function updateSessionScheduleAction(input: {
   }
 }
 
-export async function sendMeetingLinkAction(sessionId: string): Promise<{ success: boolean; error?: string }> {
+export async function sendMeetingLinkAction(sessionId: string): Promise<{ success: boolean; error?: string; waLink?: string }> {
   try {
     const user = await requirePermission("session.manage");
     const session = await Repository.sessions.getById(sessionId);
@@ -176,7 +166,7 @@ export async function sendMeetingLinkAction(sessionId: string): Promise<{ succes
 
     const candidate = await getCandidates().then(cands => cands.find(c => c.id === session.customerId));
     const customer = candidate
-      ? { name: candidate.fullName, email: candidate.email }
+      ? { name: candidate.fullName, email: candidate.email, phone: candidate.phone }
       : await Repository.customers.getById(session.customerId).catch(() => null);
 
     if (!customer || !customer.email) {
@@ -184,11 +174,25 @@ export async function sendMeetingLinkAction(sessionId: string): Promise<{ succes
     }
 
     const when = session.scheduledAt ? new Date(session.scheduledAt).toLocaleString("en-GB") : "TBD";
+    const subject = `Your session #${session.sessionNumber} meeting link`;
+    const htmlBody = `<p>Hi ${customer.name},</p><p>Your session #${session.sessionNumber}${session.expertName ? ` with ${session.expertName}` : ""} is scheduled for <strong>${when}</strong>.</p><p>Join here: <a href="${session.meetingUrl}">${session.meetingUrl}</a></p>`;
+
     await sendEmailViaGraph({
       to: customer.email,
       toName: customer.name,
-      subject: `Your session #${session.sessionNumber} meeting link`,
-      htmlBody: `<p>Hi ${customer.name},</p><p>Your session #${session.sessionNumber}${session.expertName ? ` with ${session.expertName}` : ""} is scheduled for <strong>${when}</strong>.</p><p>Join here: <a href="${session.meetingUrl}">${session.meetingUrl}</a></p>`,
+      toPhone: (customer as any).phone,
+      subject,
+      htmlBody,
+    });
+
+    const { sendWhatsAppNotification } = await import("@/lib/whatsapp");
+    const waRes = await sendWhatsAppNotification({
+      toPhone: (customer as any).phone,
+      toEmail: customer.email,
+      toName: customer.name,
+      subject,
+      textMessage: `Hi ${customer.name}, your session #${session.sessionNumber}${session.expertName ? ` with ${session.expertName}` : ""} is scheduled for *${when}*.\n\nJoin here: ${session.meetingUrl}`,
+      skipApiSend: true, // Already dispatched by sendEmailViaGraph
     });
 
     await writeAuditLog({
@@ -200,13 +204,19 @@ export async function sendMeetingLinkAction(sessionId: string): Promise<{ succes
       metadata: { customerEmail: customer.email, meetingUrl: session.meetingUrl },
     }).catch(() => {});
 
-    return { success: true };
+    return { success: true, waLink: waRes.waLink };
   } catch (err: any) {
     return { success: false, error: err.message || "Failed to send meeting link" };
   }
 }
 
-export async function assignSessionAction(formData: FormData): Promise<{ success: boolean; message?: string; error?: string }> {
+export async function assignSessionAction(formData: FormData): Promise<{
+  success: boolean;
+  message?: string;
+  error?: string;
+  candidateWaLink?: string;
+  expertWaLink?: string;
+}> {
   try {
     const user = await requirePermission("expert.assign");
     const sessionId = formData.get("sessionId") as string;
@@ -283,14 +293,20 @@ export async function assignSessionAction(formData: FormData): Promise<{ success
     }
 
     let finalMeetingUrl = session?.meetingUrl;
-    
-    // Automatically generate an MS Teams meeting if a date is set and we don't have a meeting link yet
-    if (scheduledAt && !finalMeetingUrl) {
+    const fixedDurationMinutes = 60;
+    const startDateObj = scheduledAt ? new Date(scheduledAt) : new Date();
+    const validStartDate = Number.isNaN(startDateObj.getTime()) ? new Date() : startDateObj;
+    const endDateObj = new Date(validStartDate.getTime() + fixedDurationMinutes * 60 * 1000);
+    const startIso = validStartDate.toISOString();
+    const endIso = endDateObj.toISOString();
+
+    // Always generate a fresh MS Teams meeting based on the selected date & time (1 hour fixed duration)
+    if (scheduledAt) {
       try {
         const { createMsTeamsMeeting } = await import("@/lib/graph");
         const meetingTitle = sessionTitle || `Session ${currentSessionNum} with ${candidate.fullName}`;
         const organizerEmail = "portal@mysccg.de";
-        const meetingRes = await createMsTeamsMeeting(organizerEmail, meetingTitle, scheduledAt, [
+        const meetingRes = await createMsTeamsMeeting(organizerEmail, meetingTitle, startIso, [
           { email: candidate.email, name: candidate.fullName },
           { email: expert.email, name: expert.name }
         ]);
@@ -301,9 +317,9 @@ export async function assignSessionAction(formData: FormData): Promise<{ success
         console.warn("Non-fatal: Teams meeting creation skipped or failed:", err.message);
       }
 
-      // Fallback to Microsoft Teams meetup join link
+      // Fallback to Microsoft Teams meetup join link based on selected start & end time
       if (!finalMeetingUrl) {
-        const seed = Buffer.from(`${candidate.id}_${currentSessionNum}_${Date.now()}`).toString("base64").replace(/[^a-zA-Z0-9]/g, "").slice(0, 32);
+        const seed = Buffer.from(`${candidate.id}_${currentSessionNum}_${startIso}_${endIso}`).toString("base64").replace(/[^a-zA-Z0-9]/g, "").slice(0, 32);
         finalMeetingUrl = `https://teams.microsoft.com/l/meetup-join/19%3ameeting_${seed}%40thread.v2/0?context=%7b%22Tid%22%3a%22${encodeURIComponent(process.env.AZURE_AD_TENANT_ID || "mysccg")}%22%7d`;
       }
     }
@@ -319,9 +335,11 @@ export async function assignSessionAction(formData: FormData): Promise<{ success
       expertId: expert.id,
       expertName: expert.name,
       scheduledAt: scheduledAt || undefined,
+      durationMinutes: fixedDurationMinutes,
       meetingUrl: finalMeetingUrl || undefined,
       notes: notes || undefined,
       attachmentUrl,
+      sessionTitle: title,
       candidateType: candidateTypeMap,
       sessionDetailsOverride: sessionDetailsOverride || undefined,
       createdAt: new Date().toISOString(),
@@ -345,6 +363,7 @@ export async function assignSessionAction(formData: FormData): Promise<{ success
           notes: notes || undefined,
           attachmentUrl,
           meetingUrl: finalMeetingUrl || undefined,
+          sessionTitle: title,
           candidateType: candidateTypeMap,
           sessionDetailsOverride: sessionDetailsOverride || undefined
         });
@@ -354,9 +373,12 @@ export async function assignSessionAction(formData: FormData): Promise<{ success
     }
 
     const { buildSessionEmailTemplateAsync } = await import("@/lib/email");
+    const { sendWhatsAppNotification } = await import("@/lib/whatsapp");
 
     let candidateEmailSent = false;
     let expertEmailSent = false;
+    let candidateWaLink: string | undefined;
+    let expertWaLink: string | undefined;
 
     // Email to Candidate
     if (candidate.email && candidate.email.includes("@")) {
@@ -365,7 +387,9 @@ export async function assignSessionAction(formData: FormData): Promise<{ success
           recipientName: candidate.fullName || "Candidate",
           role: "candidate",
           sessionNumber: session.sessionNumber,
-          scheduledAt,
+          scheduledAt: startIso,
+          endDateTime: endIso,
+          durationMinutes: fixedDurationMinutes,
           sessionTitle: sessionTitle || `Session ${session.sessionNumber}`,
           sessionDetails: sessionDetailsOverride,
           notes,
@@ -377,10 +401,21 @@ export async function assignSessionAction(formData: FormData): Promise<{ success
         await sendEmailViaGraph({
           to: candidate.email,
           toName: candidate.fullName,
+          toPhone: candidate.phone,
           subject: candidateEmailData.subject,
           htmlBody: candidateEmailData.htmlBody,
         });
         candidateEmailSent = true;
+
+        const waCand = await sendWhatsAppNotification({
+          toPhone: candidate.phone,
+          toEmail: candidate.email,
+          toName: candidate.fullName,
+          subject: candidateEmailData.subject,
+          htmlBody: candidateEmailData.htmlBody,
+          skipApiSend: true,
+        });
+        candidateWaLink = waCand.waLink;
       } catch (emailErr: any) {
         console.error("Failed to send email to candidate:", emailErr.message);
       }
@@ -393,7 +428,9 @@ export async function assignSessionAction(formData: FormData): Promise<{ success
           recipientName: expert.name,
           role: "expert",
           sessionNumber: session.sessionNumber,
-          scheduledAt,
+          scheduledAt: startIso,
+          endDateTime: endIso,
+          durationMinutes: fixedDurationMinutes,
           sessionTitle: sessionTitle || `Session ${session.sessionNumber}`,
           sessionDetails: sessionDetailsOverride,
           notes,
@@ -405,11 +442,22 @@ export async function assignSessionAction(formData: FormData): Promise<{ success
         await sendEmailViaGraph({
           to: expert.email,
           toName: expert.name,
+          toPhone: expert.phone,
           subject: expertEmailData.subject,
           htmlBody: expertEmailData.htmlBody,
           attachments: emailAttachments.length > 0 ? emailAttachments : undefined
         });
         expertEmailSent = true;
+
+        const waExp = await sendWhatsAppNotification({
+          toPhone: expert.phone,
+          toEmail: expert.email,
+          toName: expert.name,
+          subject: expertEmailData.subject,
+          htmlBody: expertEmailData.htmlBody,
+          skipApiSend: true,
+        });
+        expertWaLink = waExp.waLink;
       } catch (emailErr: any) {
         console.error("Failed to send email to expert:", emailErr.message);
       }
@@ -420,19 +468,24 @@ export async function assignSessionAction(formData: FormData): Promise<{ success
 
     let successMessage = "Session scheduled successfully!";
     if (candidateEmailSent && expertEmailSent) {
-      successMessage = "Session scheduled and notification emails sent to both Candidate and Expert!";
+      successMessage = "Session scheduled — Email & WhatsApp notifications sent to both Candidate and Expert!";
     } else if (expertEmailSent) {
-      successMessage = `Session scheduled and email sent to Expert (${expert.email}). Candidate email was not sent.`;
+      successMessage = `Session scheduled — Email & WhatsApp sent to Expert (${expert.email}). Candidate email was not sent.`;
     } else if (candidateEmailSent) {
-      successMessage = `Session scheduled and email sent to Candidate (${candidate.email}). Expert email was not sent.`;
+      successMessage = `Session scheduled — Email & WhatsApp sent to Candidate (${candidate.email}). Expert email was not sent.`;
     } else {
       successMessage = "Session scheduled successfully in system (Email delivery could not be completed).";
     }
 
     revalidatePath("/sccg/sessions");
     revalidatePath("/sccg/assign-expert");
+    revalidatePath("/expert/sessions");
+    revalidatePath("/expert/dashboard");
+    revalidatePath("/expert/candidates");
+    revalidatePath("/customer/sessions");
+    revalidatePath("/customer/dashboard");
 
-    return { success: true, message: successMessage };
+    return { success: true, message: successMessage, candidateWaLink, expertWaLink };
   } catch (err: any) {
     return { success: false, error: err.message || "Failed to assign session" };
   }

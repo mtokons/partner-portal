@@ -63,14 +63,44 @@ export async function triggerFlow(
 export interface ClientEmailPayload {
   recipientEmail: string;
   recipientName: string;
+  recipientPhone?: string;
   subject: string;
   htmlBody: string;
   senderName?: string;
   attachmentUrl?: string;
 }
 
-export async function sendClientEmail(payload: ClientEmailPayload): Promise<{ success: boolean; message: string }> {
-  return triggerFlow("send-client-email", {
+export async function sendClientEmail(payload: ClientEmailPayload): Promise<{ success: boolean; message: string; waLink?: string }> {
+  let graphSent = false;
+  let waLink: string | undefined;
+
+  try {
+    const { sendEmailViaGraph } = await import("@/lib/email");
+    await sendEmailViaGraph({
+      to: payload.recipientEmail,
+      toName: payload.recipientName,
+      toPhone: payload.recipientPhone,
+      subject: payload.subject,
+      htmlBody: payload.htmlBody,
+    });
+    graphSent = true;
+  } catch (err: any) {
+    console.warn("[sendClientEmail] Graph email failed, falling back to PowerAutomate:", err?.message);
+  }
+
+  try {
+    const { sendWhatsAppNotification } = await import("@/lib/whatsapp");
+    const waRes = await sendWhatsAppNotification({
+      toPhone: payload.recipientPhone,
+      toEmail: payload.recipientEmail,
+      toName: payload.recipientName,
+      subject: payload.subject,
+      htmlBody: payload.htmlBody,
+    });
+    waLink = waRes.waLink;
+  } catch {}
+
+  const flowRes = await triggerFlow("send-client-email", {
     toEmail: payload.recipientEmail,
     toName: payload.recipientName,
     subject: payload.subject,
@@ -78,6 +108,11 @@ export async function sendClientEmail(payload: ClientEmailPayload): Promise<{ su
     senderName: payload.senderName || "Partner Portal",
     attachmentUrl: payload.attachmentUrl,
   });
+
+  if (graphSent || flowRes.success) {
+    return { success: true, message: "Email & WhatsApp notification triggered", waLink };
+  }
+  return { ...flowRes, waLink };
 }
 
 export async function sendInvoiceEmail(

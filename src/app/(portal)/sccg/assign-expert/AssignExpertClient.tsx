@@ -1,9 +1,10 @@
 "use client";
 
-import { Fragment, useMemo, useState, useTransition } from "react";
+import { Fragment, useEffect, useMemo, useState, useTransition } from "react";
 import { ChevronDown, ChevronUp, Send, Save, Search, UserCheck, CalendarCheck, Paperclip, Sparkles, BookOpen, Briefcase, GraduationCap, Languages } from "lucide-react";
 import type { Session } from "@/types";
 import type { AssignExpertPackageRow } from "./actions";
+import { SearchableCombobox } from "@/components/ui/SearchableCombobox";
 import {
   assignExpertAction,
   fetchPackageSessionsAction,
@@ -246,9 +247,11 @@ SESSION_LOGIC["Language"] = SESSION_LOGIC["Training & Language"];
 export default function AssignExpertClient({
   packages,
   experts,
+  initialCandidateId,
 }: {
   packages: AssignExpertPackageRow[];
   experts: ExpertOption[];
+  initialCandidateId?: string;
 }) {
   const [activeTab, setActiveTab] = useState<"assign-expert" | "assign-session">("assign-session");
   const [query, setQuery] = useState("");
@@ -256,7 +259,11 @@ export default function AssignExpertClient({
   const [sessionsByPackage, setSessionsByPackage] = useState<Record<string, Session[]>>({});
   const [loadingSessions, setLoadingSessions] = useState<string>("");
   const [pendingExpert, setPendingExpert] = useState<Record<string, string>>({});
-  const [banner, setBanner] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const [banner, setBanner] = useState<{
+    type: "success" | "error";
+    message: string;
+    waLinks?: { label: string; url: string }[];
+  } | null>(null);
   const [isPending, startTransition] = useTransition();
   const [savingSessionId, setSavingSessionId] = useState<string>("");
 
@@ -327,6 +334,12 @@ export default function AssignExpertClient({
       });
     }
   }
+
+  useEffect(() => {
+    if (initialCandidateId && packages.some((p) => p.id === initialCandidateId)) {
+      handleLoadSessionsForForm(initialCandidateId);
+    }
+  }, [initialCandidateId]);
 
   function applySessionLogic(category: string, sessionNo: number) {
     if (sessionNo === 0) {
@@ -404,7 +417,11 @@ export default function AssignExpertClient({
       const res = await sendMeetingLinkAction(session.id);
       setBanner(
         res.success
-          ? { type: "success", message: `Meeting link sent for session #${session.sessionNumber}.` }
+          ? {
+              type: "success",
+              message: `Meeting link sent via Email & WhatsApp for session #${session.sessionNumber}.`,
+              waLinks: res.waLink ? [{ label: "Open WhatsApp for Candidate", url: res.waLink }] : undefined,
+            }
           : { type: "error", message: res.error || "Failed to send meeting link." }
       );
     });
@@ -432,7 +449,14 @@ export default function AssignExpertClient({
 
       const res = await assignSessionAction(formData);
       if (res.success) {
-        setBanner({ type: "success", message: res.message || "Session assigned and emails sent successfully!" });
+        const waLinks: { label: string; url: string }[] = [];
+        if (res.candidateWaLink) waLinks.push({ label: "WhatsApp Candidate", url: res.candidateWaLink });
+        if (res.expertWaLink) waLinks.push({ label: "WhatsApp Expert", url: res.expertWaLink });
+        setBanner({
+          type: "success",
+          message: res.message || "Session assigned — Email & WhatsApp notifications sent!",
+          waLinks: waLinks.length > 0 ? waLinks : undefined,
+        });
         const assignedPkgId = formCandidatePkgId;
         setFormCandidatePkgId("");
         setFormSessionNo(0);
@@ -482,13 +506,28 @@ export default function AssignExpertClient({
 
       {banner && (
         <div
-          className={`rounded-xl border p-3.5 text-sm font-medium ${
+          className={`rounded-xl border p-3.5 text-sm font-medium flex flex-wrap items-center justify-between gap-3 ${
             banner.type === "success"
               ? "border-emerald-400/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
               : "border-destructive/40 bg-destructive/5 text-destructive"
           }`}
         >
-          {banner.message}
+          <span>{banner.message}</span>
+          {banner.waLinks && banner.waLinks.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {banner.waLinks.map((w, i) => (
+                <a
+                  key={i}
+                  href={w.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#25D366] text-white px-3 py-1.5 text-xs font-bold shadow-xs hover:bg-[#1ebe5d] transition-colors"
+                >
+                  {w.label}
+                </a>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -510,17 +549,20 @@ export default function AssignExpertClient({
               {/* Candidate Selector */}
               <div className="space-y-2">
                 <label className="text-sm font-semibold text-foreground">Candidate Name / Registered Service</label>
-                <select 
+                <SearchableCombobox
                   required
                   value={formCandidatePkgId}
-                  onChange={(e) => handleLoadSessionsForForm(e.target.value)}
-                  className="w-full rounded-xl border border-input bg-background px-3 py-2 text-sm focus:ring-2 focus:ring-primary/20 outline-none"
-                >
-                  <option value="">Select Candidate...</option>
-                  {packages.map(p => (
-                    <option key={p.id} value={p.id}>{p.customerName || "Unknown"} — {p.packageName}</option>
-                  ))}
-                </select>
+                  onChange={(candidateId) => handleLoadSessionsForForm(candidateId)}
+                  options={packages.map((candidate) => ({
+                    id: candidate.id,
+                    label: candidate.customerName || "Unknown",
+                    subLabel: candidate.packageName,
+                  }))}
+                  placeholder="Select Candidate..."
+                  searchPlaceholder="Search candidate name..."
+                  emptyMessage="No candidates found."
+                  clearable={false}
+                />
               </div>
 
               {/* Service Track / Category */}
@@ -591,22 +633,25 @@ export default function AssignExpertClient({
               {/* Expert Selector */}
               <div className="space-y-2">
                 <label className="text-sm font-semibold text-foreground">Assign Expert</label>
-                <select 
+                <SearchableCombobox
                   required
                   value={formExpertId}
-                  onChange={(e) => setFormExpertId(e.target.value)}
-                  className="w-full rounded-xl border border-input bg-background px-3 py-2 text-sm focus:ring-2 focus:ring-primary/20 outline-none"
-                >
-                  <option value="">Select Expert...</option>
-                  {experts.map(e => (
-                    <option key={e.id} value={e.id}>{e.name} ({e.specialization || "Expert"})</option>
-                  ))}
-                </select>
+                  onChange={(expertId) => setFormExpertId(expertId)}
+                  options={experts.map((e) => ({
+                    id: e.id,
+                    label: e.name,
+                    subLabel: e.specialization || "Expert",
+                  }))}
+                  placeholder="Select Expert..."
+                  searchPlaceholder="Search expert name or specialization..."
+                  emptyMessage="No experts found."
+                  clearable={false}
+                />
               </div>
 
               {/* Scheduled Date and Time */}
               <div className="space-y-2">
-                <label className="text-sm font-semibold text-foreground">Date and Time</label>
+                <label className="text-sm font-semibold text-foreground">Start Date and Time</label>
                 <input 
                   type="datetime-local"
                   required
@@ -614,6 +659,23 @@ export default function AssignExpertClient({
                   onChange={(e) => setFormDate(e.target.value)}
                   className="w-full rounded-xl border border-input bg-background px-3 py-2 text-sm focus:ring-2 focus:ring-primary/20 outline-none"
                 />
+                {formDate && !Number.isNaN(new Date(formDate).getTime()) ? (
+                  <p className="text-xs text-primary font-medium">
+                    End Date &amp; Time (1 hour fixed):{" "}
+                    {new Date(new Date(formDate).getTime() + 60 * 60 * 1000).toLocaleString("en-GB", {
+                      day: "2-digit",
+                      month: "short",
+                      year: "numeric",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}{" "}
+                    • MS Teams meeting link will be generated automatically.
+                  </p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    Duration is fixed at 1 hour. MS Teams meeting link will be included in the email.
+                  </p>
+                )}
               </div>
 
               {/* Additional Notes */}
@@ -658,7 +720,7 @@ export default function AssignExpertClient({
                 disabled={isPending}
                 className="inline-flex items-center gap-2 rounded-xl bg-primary text-primary-foreground px-7 py-3 text-sm font-bold shadow-md hover:bg-primary/90 transition-all disabled:opacity-50 cursor-pointer"
               >
-                {isPending ? "Assigning & Sending Emails..." : "Assign Session & Send Emails"} <Send className="w-4 h-4" />
+                {isPending ? "Assigning & Sending Email + WhatsApp..." : "Assign Session & Send Email + WhatsApp"} <Send className="w-4 h-4" />
               </button>
             </div>
           </form>

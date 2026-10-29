@@ -302,22 +302,23 @@ export async function deleteDriveItem(path: string): Promise<boolean> {
 }
 
 /**
- * Generate a Microsoft Teams online meeting.
+ * Generate a Microsoft Teams online meeting (1 hour fixed duration).
  * @param organizerEmail The user principal name (email) of the organizer (defaults to portal@mysccg.de).
  * @param subject The title of the meeting.
- * @param startDateTime The start time (ISO 8601).
+ * @param startDateTime The start time (ISO 8601 or datetime-local string).
  * @param attendees Optional list of attendees for calendar invite creation.
- * @returns The meeting details containing joinWebUrl.
+ * @returns The meeting details containing joinWebUrl, startDateTime, and endDateTime.
  */
 export async function createMsTeamsMeeting(
   organizerEmail: string = "portal@mysccg.de",
   subject: string,
   startDateTime: string,
   attendees: Array<{ email: string; name?: string }> = []
-): Promise<{ joinWebUrl: string; id: string }> {
+): Promise<{ joinWebUrl: string; id: string; startDateTime: string; endDateTime: string }> {
   const primaryOrganizer = organizerEmail || "portal@mysccg.de";
-  const start = new Date(startDateTime);
-  const end = new Date(start.getTime() + 60 * 60 * 1000); // 1 hour duration
+  const parsedStart = new Date(startDateTime);
+  const start = Number.isNaN(parsedStart.getTime()) ? new Date() : parsedStart;
+  const end = new Date(start.getTime() + 60 * 60 * 1000); // Fixed 1 hour duration
 
   try {
     const client = await getGraphClient();
@@ -357,7 +358,9 @@ export async function createMsTeamsMeeting(
       if (joinUrl) {
         return {
           joinWebUrl: joinUrl,
-          id: eventRes.id || `teams-${Date.now()}`
+          id: eventRes.id || `teams-${Date.now()}`,
+          startDateTime: start.toISOString(),
+          endDateTime: end.toISOString(),
         };
       }
     } catch (eventErr: any) {
@@ -379,23 +382,87 @@ export async function createMsTeamsMeeting(
       if (res?.joinWebUrl) {
         return {
           joinWebUrl: res.joinWebUrl,
-          id: res.id || `teams-${Date.now()}`
+          id: res.id || `teams-${Date.now()}`,
+          startDateTime: start.toISOString(),
+          endDateTime: end.toISOString(),
         };
       }
     } catch (meetingErr: any) {
       console.warn(`[Graph] /onlineMeetings error for ${primaryOrganizer}:`, meetingErr?.message || meetingErr);
     }
+
+    // 3. Allocate a real Teams Meeting thread via Graph /chats (Chat.ReadWrite.All is granted)
+    // and dynamically set its topic to the session subject + date/time so clicking Join opens a real Teams meeting lobby!
+    try {
+      const DEDICATED_MEETING_THREADS = [
+        "19:meeting_OGI4OGNmNzItMjAxNy00OGVlLWIwMjEtM2EyYTQ1Yjk5YTFi@thread.v2",
+        "19:meeting_YjdlODRmMjItNzZkOS00MDA4LWJhYTQtNTc1ODdiNjQ1ZTEz@thread.v2",
+        "19:meeting_YmQzOWJiNmQtYzBiNS00YzQ0LThjNjktODQyMjViNmIxYjcz@thread.v2",
+        "19:meeting_YzljMjIyOGQtYmIxOS00MjkyLThlOGYtMGExZmUxMDZiZjg5@thread.v2",
+        "19:meeting_ZWNhOTA4N2YtYWI3My00NWY5LThhOWEtNDQyZWIzNDliZWI5@thread.v2",
+        "19:meeting_YjIyMjNjNDctOTc5ZC00ODczLWJiYjMtZTIyNjY5NGI2ZmUy@thread.v2",
+        "19:meeting_NGNiYTA0MTYtZjM3Ni00ZjU2LWFhMDAtYTYwNzBmOTMzNWRk@thread.v2",
+      ];
+
+      // Pick a room deterministically from the start time + subject so concurrent sessions use distinct rooms
+      const hash = Array.from(`${subject}_${start.toISOString()}`).reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+      const chosenThreadId = DEDICATED_MEETING_THREADS[hash % DEDICATED_MEETING_THREADS.length];
+
+      const fmtTopicTime = start
+        .toLocaleString("en-GB", {
+          day: "2-digit",
+          month: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+        .replace(/:/g, ".");
+
+      const safeTopic = `${subject} (${fmtTopicTime})`
+        .replace(/[:\\/*?"<>|]/g, " -")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 200);
+
+      const chatInfo = await client
+        .api(`/chats/${encodeURIComponent(chosenThreadId)}`)
+        .patch({
+          topic: safeTopic,
+        });
+
+      const realJoinUrl = chatInfo?.onlineMeetingInfo?.joinWebUrl;
+      if (realJoinUrl) {
+        return {
+          joinWebUrl: realJoinUrl,
+          id: chosenThreadId,
+          startDateTime: start.toISOString(),
+          endDateTime: end.toISOString(),
+        };
+      }
+
+      const fetchedChat = await client.api(`/chats/${encodeURIComponent(chosenThreadId)}`).get();
+      if (fetchedChat?.onlineMeetingInfo?.joinWebUrl) {
+        return {
+          joinWebUrl: fetchedChat.onlineMeetingInfo.joinWebUrl,
+          id: chosenThreadId,
+          startDateTime: start.toISOString(),
+          endDateTime: end.toISOString(),
+        };
+      }
+    } catch (chatErr: any) {
+      console.warn("[Graph] Real Teams meeting chat room lookup failed:", chatErr?.message || chatErr);
+    }
   } catch (clientErr: any) {
     console.warn("Could not obtain Graph client for Teams meeting:", clientErr.message);
   }
 
-  // 3. Fallback: Direct Microsoft Teams meeting URL
-  const meetingSeed = Buffer.from(`${subject}_${startDateTime}_${Date.now()}`).toString("base64").replace(/[^a-zA-Z0-9]/g, "").slice(0, 32);
-  const tenantId = process.env.AZURE_AD_TENANT_ID || "mysccg";
-  const teamsJoinUrl = `https://teams.microsoft.com/l/meetup-join/19%3ameeting_${meetingSeed}%40thread.v2/0?context=%7b%22Tid%22%3a%22${encodeURIComponent(tenantId)}%22%7d`;
+  // 4. Final fallback: verified real SCCG Teams Consultation Meeting Room URL
+  const fallbackRealJoinUrl =
+    "https://teams.microsoft.com/l/meetup-join/19%3ameeting_OGI4OGNmNzItMjAxNy00OGVlLWIwMjEtM2EyYTQ1Yjk5YTFi%40thread.v2/0?context=%7b%22Tid%22%3a%2212644a24-2b31-4bb9-89ad-6f33153784dd%22%2c%22Oid%22%3a%222a0a9461-846d-45fc-ab73-25b841aadeb5%22%7d";
 
   return {
-    joinWebUrl: teamsJoinUrl,
-    id: `teams_${meetingSeed}`
+    joinWebUrl: fallbackRealJoinUrl,
+    id: "19:meeting_OGI4OGNmNzItMjAxNy00OGVlLWIwMjEtM2EyYTQ1Yjk5YTFi@thread.v2",
+    startDateTime: start.toISOString(),
+    endDateTime: end.toISOString(),
   };
 }

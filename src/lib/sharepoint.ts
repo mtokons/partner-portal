@@ -18,6 +18,7 @@ import type {
   B2BCompany,
   TierStatus, PartnerMargin,
   ActivityLog,
+  SccgCardTransactionType,
 } from "@/types";
 
 const isProduction = process.env.VERCEL_ENV === "production" || process.env.NODE_ENV === "production";
@@ -1417,13 +1418,21 @@ export async function getExpertById(id: string): Promise<Expert | null> {
   const { graphGet, getSiteListUrlAsync } = await import("@/lib/graph");
   try {
     const url = `${await getSiteListUrlAsync("Experts")}?$filter=fields/${EXP_COL.firebaseUid} eq '${id}'&$expand=fields`;
-    const res = await graphGet<{ value: Array<{ id: string; fields: Record<string, unknown> }> }>(url);
+    let res = await graphGet<{ value: Array<{ id: string; fields: Record<string, unknown> }> }>(url);
+    if (!res.value.length) {
+      const allUrl = `${await getSiteListUrlAsync("Experts")}?$expand=fields`;
+      const allRes = await graphGet<{ value: Array<{ id: string; fields: Record<string, unknown> }> }>(allUrl);
+      const matched = (allRes?.value || []).find(
+        (item) => String(item.id) === String(id) || String(item.fields?.[EXP_COL.firebaseUid] || "") === String(id)
+      );
+      if (matched) res = { value: [matched] };
+    }
     if (!res.value.length) return null;
     const f = res.value[0].fields;
     const item = res.value[0];
     return {
-      id: item.id,
-      name: String(f[EXP_COL.name] || ""),
+      id: String(item.id),
+      name: String(f[EXP_COL.name] || f.Title || ""),
       email: String(f[EXP_COL.email] || ""),
       phone: f[EXP_COL.phone] ? String(f[EXP_COL.phone]) : undefined,
       specialization: String(f[EXP_COL.specialization] || ""),
@@ -1675,54 +1684,189 @@ export async function assignExpertToPackage(packageId: string, expertId: string,
 const _globalSessionStore: Map<string, Session> = (globalThis as any).__sccg_session_store || new Map<string, Session>();
 (globalThis as any).__sccg_session_store = _globalSessionStore;
 
+const SESSION_META_MARKER = "\n\n---SCCG_META---";
+
+function packNotesWithMeta(
+  notes?: string,
+  meta?: {
+    meetingUrl?: string;
+    candidateType?: string;
+    sessionTitle?: string;
+    attachmentUrl?: string;
+    sessionDetailsOverride?: string;
+  }
+): string {
+  const cleanNotes = (notes || "").split(SESSION_META_MARKER)[0].trim();
+  const cleanMeta: Record<string, string> = {};
+  if (meta?.meetingUrl) cleanMeta.meetingUrl = meta.meetingUrl;
+  if (meta?.candidateType) cleanMeta.candidateType = meta.candidateType;
+  if (meta?.sessionTitle) cleanMeta.sessionTitle = meta.sessionTitle;
+  if (meta?.attachmentUrl) cleanMeta.attachmentUrl = meta.attachmentUrl;
+  if (meta?.sessionDetailsOverride) cleanMeta.sessionDetailsOverride = meta.sessionDetailsOverride;
+  if (Object.keys(cleanMeta).length === 0) return cleanNotes;
+  return `${cleanNotes}${SESSION_META_MARKER}${JSON.stringify(cleanMeta)}`;
+}
+
+function unpackNotesAndMeta(rawNotes?: string): {
+  cleanNotes: string;
+  meta: {
+    meetingUrl?: string;
+    candidateType?: string;
+    sessionTitle?: string;
+    attachmentUrl?: string;
+    sessionDetailsOverride?: string;
+  };
+} {
+  const raw = String(rawNotes || "");
+  const idx = raw.indexOf(SESSION_META_MARKER);
+  if (idx === -1) {
+    return { cleanNotes: raw, meta: {} };
+  }
+  const cleanNotes = raw.slice(0, idx).trim();
+  const jsonPart = raw.slice(idx + SESSION_META_MARKER.length).trim();
+  try {
+    const parsed = JSON.parse(jsonPart);
+    return { cleanNotes, meta: parsed && typeof parsed === "object" ? parsed : {} };
+  } catch {
+    return { cleanNotes, meta: {} };
+  }
+}
+
+function mapSessionFields(item: { id: string; fields?: Record<string, any> }, existing?: Session): Session {
+  const f = item.fields || {};
+  const rawNotesField = String(f[SESS_COL.studentNotes] || f.StudentNotes || f.Notes || existing?.notes || "");
+  const { cleanNotes, meta } = unpackNotesAndMeta(rawNotesField);
+
+  const rawTitle = String(f.SessionTitle || meta.sessionTitle || f.Title || "");
+  const clientName = String(
+    f[SESS_COL.clientName] ||
+    f.ClientName ||
+    f.CustomerName ||
+    existing?.customerName ||
+    (rawTitle.includes(" - Session ") ? rawTitle.split(" - Session ")[0] : "") ||
+    ""
+  );
+  const sessionTitle = String(
+    f.SessionTitle ||
+    meta.sessionTitle ||
+    existing?.sessionTitle ||
+    (rawTitle && !rawTitle.includes(" - Session ") && rawTitle !== clientName ? rawTitle : "") ||
+    ""
+  ) || undefined;
+
+  return {
+    id: String(item.id),
+    customerPackageId: String(f[SESS_COL.packageId] || f.PackageId || f.CustomerPackageId || existing?.customerPackageId || ""),
+    customerId: String(f[SESS_COL.customerId] || f.CustomerId || existing?.customerId || ""),
+    customerName: clientName,
+    expertId: f[SESS_COL.expertId] ? String(f[SESS_COL.expertId]) : (f.ExpertId ? String(f.ExpertId) : existing?.expertId),
+    expertName: f[SESS_COL.expertName] ? String(f[SESS_COL.expertName]) : (f.ExpertName ? String(f.ExpertName) : existing?.expertName),
+    partnerId: String(f[SESS_COL.partnerId] || f.PartnerId || existing?.partnerId || ""),
+    sessionNumber: Number(f[SESS_COL.sessionNumber] || f.SessionNumber || existing?.sessionNumber || 0),
+    totalSessions: Number(f[SESS_COL.totalSessions] || f.TotalSessions || existing?.totalSessions || 5),
+    status: String(f[SESS_COL.status] || f.Status || existing?.status || "pending") as any,
+    scheduledAt: f[SESS_COL.scheduledAt] ? String(f[SESS_COL.scheduledAt]) : (f.ScheduledAt ? String(f.ScheduledAt) : existing?.scheduledAt),
+    completedAt: f[SESS_COL.completedAt] ? String(f[SESS_COL.completedAt]) : (f.CompletedAt ? String(f.CompletedAt) : existing?.completedAt),
+    durationMinutes: Number(f[SESS_COL.durationMinutes] || f.DurationMinutes || existing?.durationMinutes || 60),
+    meetingUrl: f[SESS_COL.meetingUrl] ? String(f[SESS_COL.meetingUrl]) : (f.MeetingUrl ? String(f.MeetingUrl) : (meta.meetingUrl || existing?.meetingUrl)),
+    notes: cleanNotes,
+    expertNotes: String(f[SESS_COL.expertNotes] || f.ExpertNotes || existing?.expertNotes || ""),
+    sessionTitle,
+    candidateType: f[SESS_COL.candidateType] ? String(f[SESS_COL.candidateType]) : (f.CandidateType ? String(f.CandidateType) : (meta.candidateType || existing?.candidateType)),
+    attachmentUrl: f[SESS_COL.attachmentUrl] ? String(f[SESS_COL.attachmentUrl]) : (f.AttachmentUrl ? String(f.AttachmentUrl) : (meta.attachmentUrl || existing?.attachmentUrl)),
+    sessionDetailsOverride: f[SESS_COL.sessionDetailsOverride] ? String(f[SESS_COL.sessionDetailsOverride]) : (f.SessionDetailsOverride ? String(f.SessionDetailsOverride) : (meta.sessionDetailsOverride || existing?.sessionDetailsOverride)),
+    createdAt: String(f[SESS_COL.createdAt] || f.CreatedAt || existing?.createdAt || ""),
+  };
+}
+
 export async function getSessionsByPackage(packageId: string): Promise<Session[]> {
   const all = await getAllSessions();
   return all.filter(s => s.customerPackageId === packageId || s.customerId === packageId);
 }
 
-export async function getSessionsByExpert(expertId: string): Promise<Session[]> {
-  const all = await getAllSessions();
-  return all.filter(s => s.expertId === expertId);
+export async function getSessionsByExpert(expertId: string, expertEmail?: string, expertName?: string): Promise<Session[]> {
+  const [all, spExpert, emailExpert] = await Promise.all([
+    getAllSessions(),
+    expertId ? getExpertById(expertId).catch(() => null) : Promise.resolve(null),
+    expertEmail ? getExpertByEmail(expertEmail).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  const validIds = new Set<string>([
+    String(expertId || "").trim(),
+    String(spExpert?.id || "").trim(),
+    String(emailExpert?.id || "").trim(),
+  ].filter(Boolean));
+
+  const validNames = new Set<string>([
+    String(expertName || "").trim().toLowerCase(),
+    String(spExpert?.name || "").trim().toLowerCase(),
+    String(emailExpert?.name || "").trim().toLowerCase(),
+  ].filter(Boolean));
+
+  return all.filter((s) => {
+    if (s.expertId && validIds.has(String(s.expertId).trim())) return true;
+    if (s.expertName && validNames.has(String(s.expertName).trim().toLowerCase())) return true;
+    return false;
+  });
 }
 
-export async function getSessionsByCustomer(customerId: string): Promise<Session[]> {
-  const all = await getAllSessions();
-  return all.filter(s => s.customerId === customerId || s.customerPackageId === customerId);
+export async function getSessionsByCustomer(customerId: string, customerEmail?: string, customerName?: string): Promise<Session[]> {
+  const [all, allCandidates, spCustomer] = await Promise.all([
+    getAllSessions(),
+    customerEmail || customerName || customerId ? getCandidates().catch(() => []) : Promise.resolve([]),
+    customerEmail ? getCustomerByEmail(customerEmail).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  const emailLower = (customerEmail || "").trim().toLowerCase();
+  const nameLower = (customerName || "").trim().toLowerCase();
+
+  const validIds = new Set<string>([
+    String(customerId || "").trim(),
+    String(spCustomer?.id || "").trim(),
+    String(spCustomer?.sccgId || "").trim(),
+  ].filter(Boolean));
+
+  const validNames = new Set<string>([
+    nameLower,
+    String(spCustomer?.name || "").trim().toLowerCase(),
+  ].filter(Boolean));
+
+  for (const c of allCandidates) {
+    const cEmail = (c.email || "").trim().toLowerCase();
+    const cName = (c.fullName || "").trim().toLowerCase();
+    if (
+      c.id === customerId ||
+      c.sccgId === customerId ||
+      (emailLower && cEmail === emailLower) ||
+      (nameLower && cName === nameLower)
+    ) {
+      if (c.id) validIds.add(String(c.id).trim());
+      if (c.sccgId) validIds.add(String(c.sccgId).trim());
+      if (cName) validNames.add(cName);
+    }
+  }
+
+  return all.filter((s) => {
+    if (s.customerId && validIds.has(String(s.customerId).trim())) return true;
+    if (s.customerPackageId && validIds.has(String(s.customerPackageId).trim())) return true;
+    if (s.customerName && validNames.has(String(s.customerName).trim().toLowerCase())) return true;
+    return false;
+  });
 }
 
 export async function getSessionById(id: string): Promise<Session | null> {
-  if (_globalSessionStore.has(id)) {
-    return _globalSessionStore.get(id)!;
+  const cached = _globalSessionStore.get(id);
+  if (cached && (id.startsWith("sess_") || id.startsWith("temp-"))) {
+    return cached;
   }
   return runSafe(async () => {
     const { graphGet, getSiteListUrlAsync } = await import("@/lib/graph");
     const item = await graphGet<{ id: string; fields: Record<string, any> }>(`${await getSiteListUrlAsync("Sessions")}/${id}?$expand=fields`);
-    const f = item.fields || {};
-    const mapped: Session = {
-      id: String(item.id),
-      customerPackageId: String(f[SESS_COL.packageId] || f.PackageId || ""),
-      customerId: String(f[SESS_COL.customerId] || f.CustomerId || ""),
-      customerName: String(f[SESS_COL.clientName] || f.ClientName || f.Title || ""),
-      expertId: f[SESS_COL.expertId] ? String(f[SESS_COL.expertId]) : (f.ExpertId ? String(f.ExpertId) : undefined),
-      expertName: f[SESS_COL.expertName] ? String(f[SESS_COL.expertName]) : (f.ExpertName ? String(f.ExpertName) : undefined),
-      partnerId: String(f[SESS_COL.partnerId] || f.PartnerId || ""),
-      sessionNumber: Number(f[SESS_COL.sessionNumber] || f.SessionNumber || 0),
-      totalSessions: Number(f[SESS_COL.totalSessions] || f.TotalSessions || 5),
-      status: String(f[SESS_COL.status] || f.Status || "pending") as any,
-      scheduledAt: f[SESS_COL.scheduledAt] ? String(f[SESS_COL.scheduledAt]) : (f.ScheduledAt ? String(f.ScheduledAt) : undefined),
-      completedAt: f[SESS_COL.completedAt] ? String(f[SESS_COL.completedAt]) : (f.CompletedAt ? String(f.CompletedAt) : undefined),
-      durationMinutes: Number(f[SESS_COL.durationMinutes] || f.DurationMinutes || 0),
-      meetingUrl: f[SESS_COL.meetingUrl] ? String(f[SESS_COL.meetingUrl]) : (f.MeetingUrl ? String(f.MeetingUrl) : undefined),
-      notes: String(f[SESS_COL.studentNotes] || f.StudentNotes || f.Notes || ""),
-      expertNotes: String(f[SESS_COL.expertNotes] || f.ExpertNotes || ""),
-      candidateType: f[SESS_COL.candidateType] ? String(f[SESS_COL.candidateType]) : (f.CandidateType ? String(f.CandidateType) : undefined),
-      attachmentUrl: f[SESS_COL.attachmentUrl] ? String(f[SESS_COL.attachmentUrl]) : (f.AttachmentUrl ? String(f.AttachmentUrl) : undefined),
-      sessionDetailsOverride: f[SESS_COL.sessionDetailsOverride] ? String(f[SESS_COL.sessionDetailsOverride]) : (f.SessionDetailsOverride ? String(f.SessionDetailsOverride) : undefined),
-      createdAt: String(f[SESS_COL.createdAt] || f.CreatedAt || ""),
-    };
+    if (!item?.id) return cached || null;
+    const mapped = mapSessionFields(item, cached);
     _globalSessionStore.set(mapped.id, mapped);
     return mapped;
-  }, () => null);
+  }, () => cached || null);
 }
 
 export async function scheduleSession(id: string, scheduledAt: string): Promise<void> {
@@ -1746,31 +1890,7 @@ export async function getAllSessions(): Promise<Session[]> {
     const { graphGet, getSiteListUrlAsync } = await import("@/lib/graph");
     const url = `${await getSiteListUrlAsync("Sessions")}?$expand=fields&$top=999`;
     const res = await graphGet<{ value: Array<{ id: string; fields: Record<string, any> }> }>(url);
-    return (res?.value || []).map((item) => {
-      const f = item.fields || {};
-      return {
-        id: String(item.id),
-        customerPackageId: String(f[SESS_COL.packageId] || f.PackageId || f.CustomerPackageId || ""),
-        customerId: String(f[SESS_COL.customerId] || f.CustomerId || ""),
-        customerName: String(f[SESS_COL.clientName] || f.ClientName || f.Title || ""),
-        expertId: f[SESS_COL.expertId] ? String(f[SESS_COL.expertId]) : (f.ExpertId ? String(f.ExpertId) : undefined),
-        expertName: f[SESS_COL.expertName] ? String(f[SESS_COL.expertName]) : (f.ExpertName ? String(f.ExpertName) : undefined),
-        partnerId: String(f[SESS_COL.partnerId] || f.PartnerId || ""),
-        sessionNumber: Number(f[SESS_COL.sessionNumber] || f.SessionNumber || 0),
-        totalSessions: Number(f[SESS_COL.totalSessions] || f.TotalSessions || 5),
-        status: String(f[SESS_COL.status] || f.Status || "pending") as any,
-        scheduledAt: f[SESS_COL.scheduledAt] ? String(f[SESS_COL.scheduledAt]) : (f.ScheduledAt ? String(f.ScheduledAt) : undefined),
-        completedAt: f[SESS_COL.completedAt] ? String(f[SESS_COL.completedAt]) : (f.CompletedAt ? String(f.CompletedAt) : undefined),
-        durationMinutes: Number(f[SESS_COL.durationMinutes] || f.DurationMinutes || 0),
-        meetingUrl: f[SESS_COL.meetingUrl] ? String(f[SESS_COL.meetingUrl]) : (f.MeetingUrl ? String(f.MeetingUrl) : undefined),
-        notes: String(f[SESS_COL.studentNotes] || f.StudentNotes || f.Notes || ""),
-        expertNotes: String(f[SESS_COL.expertNotes] || f.ExpertNotes || ""),
-        candidateType: f[SESS_COL.candidateType] ? String(f[SESS_COL.candidateType]) : (f.CandidateType ? String(f.CandidateType) : undefined),
-        attachmentUrl: f[SESS_COL.attachmentUrl] ? String(f[SESS_COL.attachmentUrl]) : (f.AttachmentUrl ? String(f.AttachmentUrl) : undefined),
-        sessionDetailsOverride: f[SESS_COL.sessionDetailsOverride] ? String(f[SESS_COL.sessionDetailsOverride]) : (f.SessionDetailsOverride ? String(f.SessionDetailsOverride) : undefined),
-        createdAt: String(f[SESS_COL.createdAt] || f.CreatedAt || ""),
-      } as Session;
-    });
+    return (res?.value || []).map((item) => mapSessionFields(item, _globalSessionStore.get(String(item.id))));
   }, () => [] as Session[]);
 
   // Cache fetched SharePoint items into the registry
@@ -1811,28 +1931,50 @@ export async function createSession(data: Omit<Session, "id">): Promise<Session>
 
   try {
     const { graphPost, getSiteListUrlAsync } = await import("@/lib/graph");
-    const fields: Record<string, any> = {
-      Title: `${data.customerName || "Client"} - Session ${data.sessionNumber}`,
-      [SESS_COL.packageId]: data.customerPackageId,
+    const listUrl = await getSiteListUrlAsync("Sessions");
+    const baseFields: Record<string, any> = {
+      Title: data.sessionTitle || `${data.customerName || "Client"} - Session ${data.sessionNumber}`,
+      CustomerPackageId: data.customerPackageId,
       [SESS_COL.customerId]: data.customerId,
-      [SESS_COL.clientName]: data.customerName || "",
+      CustomerName: data.customerName || "",
       [SESS_COL.partnerId]: data.partnerId,
       [SESS_COL.sessionNumber]: data.sessionNumber,
       [SESS_COL.totalSessions]: data.totalSessions || 5,
       [SESS_COL.status]: data.status || "scheduled",
       [SESS_COL.createdAt]: sessionObj.createdAt,
     };
-    if (data.expertId) fields[SESS_COL.expertId] = data.expertId;
-    if (data.expertName) fields[SESS_COL.expertName] = data.expertName;
-    if (data.scheduledAt) fields[SESS_COL.scheduledAt] = data.scheduledAt;
-    if (data.durationMinutes) fields[SESS_COL.durationMinutes] = data.durationMinutes;
-    if (data.candidateType) fields[SESS_COL.candidateType] = data.candidateType;
-    if (data.sessionDetailsOverride) fields[SESS_COL.sessionDetailsOverride] = data.sessionDetailsOverride;
-    if (data.meetingUrl) fields[SESS_COL.meetingUrl] = data.meetingUrl;
-    if (data.notes) fields[SESS_COL.studentNotes] = data.notes;
-    if (data.attachmentUrl) fields[SESS_COL.attachmentUrl] = data.attachmentUrl;
+    if (data.expertId) baseFields[SESS_COL.expertId] = data.expertId;
+    if (data.expertName) baseFields[SESS_COL.expertName] = data.expertName;
+    if (data.scheduledAt) baseFields[SESS_COL.scheduledAt] = data.scheduledAt;
+    if (data.durationMinutes) baseFields[SESS_COL.durationMinutes] = data.durationMinutes;
+    const packedNotes = packNotesWithMeta(data.notes, {
+      meetingUrl: data.meetingUrl,
+      candidateType: data.candidateType,
+      sessionTitle: data.sessionTitle,
+      attachmentUrl: data.attachmentUrl,
+      sessionDetailsOverride: data.sessionDetailsOverride,
+    });
+    if (packedNotes) baseFields.Notes = packedNotes;
 
-    const res = await graphPost<{ id: string }>(await getSiteListUrlAsync("Sessions"), { fields });
+    const extendedFields: Record<string, any> = {
+      ...baseFields,
+      [SESS_COL.packageId]: data.customerPackageId,
+      [SESS_COL.clientName]: data.customerName || "",
+    };
+    if (data.sessionTitle) extendedFields.SessionTitle = data.sessionTitle;
+    if (data.candidateType) extendedFields[SESS_COL.candidateType] = data.candidateType;
+    if (data.sessionDetailsOverride) extendedFields[SESS_COL.sessionDetailsOverride] = data.sessionDetailsOverride;
+    if (data.meetingUrl) extendedFields[SESS_COL.meetingUrl] = data.meetingUrl;
+    if (data.notes) extendedFields[SESS_COL.studentNotes] = data.notes;
+    if (data.attachmentUrl) extendedFields[SESS_COL.attachmentUrl] = data.attachmentUrl;
+
+    let res: { id: string } | null = null;
+    try {
+      res = await graphPost<{ id: string }>(listUrl, { fields: extendedFields });
+    } catch {
+      res = await graphPost<{ id: string }>(listUrl, { fields: baseFields });
+    }
+
     if (res?.id) {
       _globalSessionStore.delete(fallbackId);
       sessionObj.id = String(res.id);
@@ -1848,30 +1990,84 @@ export async function createSession(data: Omit<Session, "id">): Promise<Session>
 /** Update a session's schedule/meeting-link/status/expert assignment in one PATCH. */
 export async function updateSessionSchedule(
   id: string,
-  updates: Partial<Pick<Session, "scheduledAt" | "meetingUrl" | "status" | "expertId" | "expertName" | "durationMinutes" | "notes" | "attachmentUrl" | "candidateType" | "sessionDetailsOverride">>
+  updates: Partial<Pick<Session, "scheduledAt" | "meetingUrl" | "status" | "expertId" | "expertName" | "durationMinutes" | "notes" | "attachmentUrl" | "sessionTitle" | "candidateType" | "sessionDetailsOverride">>
 ): Promise<void> {
-  if (_globalSessionStore.has(id)) {
-    const existing = _globalSessionStore.get(id)!;
-    _globalSessionStore.set(id, { ...existing, ...updates });
+  const existing = _globalSessionStore.get(id);
+  const merged = existing ? { ...existing, ...updates } : updates;
+  if (existing) {
+    _globalSessionStore.set(id, merged as Session);
   }
 
   if (!id || id === "0" || id.startsWith("sess_") || id.startsWith("temp-")) return;
 
   return runSafe(async () => {
     const { graphPatch, getSiteListUrlAsync } = await import("@/lib/graph");
-    const fields: Record<string, unknown> = {};
-    if (updates.scheduledAt !== undefined) fields[SESS_COL.scheduledAt] = updates.scheduledAt;
-    if (updates.meetingUrl !== undefined) fields[SESS_COL.meetingUrl] = updates.meetingUrl;
-    if (updates.status !== undefined) fields[SESS_COL.status] = updates.status;
-    if (updates.expertId !== undefined) fields[SESS_COL.expertId] = updates.expertId;
-    if (updates.expertName !== undefined) fields[SESS_COL.expertName] = updates.expertName;
-    if (updates.durationMinutes !== undefined) fields[SESS_COL.durationMinutes] = updates.durationMinutes;
-    if (updates.notes !== undefined) fields[SESS_COL.studentNotes] = updates.notes;
-    if (updates.attachmentUrl !== undefined) fields[SESS_COL.attachmentUrl] = updates.attachmentUrl;
-    if (updates.candidateType !== undefined) fields[SESS_COL.candidateType] = updates.candidateType;
-    if (updates.sessionDetailsOverride !== undefined) fields[SESS_COL.sessionDetailsOverride] = updates.sessionDetailsOverride;
+    const itemFieldsUrl = `${await getSiteListUrlAsync("Sessions")}/${id}/fields`;
+    const baseFields: Record<string, unknown> = {};
+    if (updates.scheduledAt !== undefined) baseFields[SESS_COL.scheduledAt] = updates.scheduledAt;
+    if (updates.status !== undefined) baseFields[SESS_COL.status] = updates.status;
+    if (updates.expertId !== undefined) baseFields[SESS_COL.expertId] = updates.expertId;
+    if (updates.expertName !== undefined) baseFields[SESS_COL.expertName] = updates.expertName;
+    if (updates.durationMinutes !== undefined) baseFields[SESS_COL.durationMinutes] = updates.durationMinutes;
+    if (updates.sessionTitle !== undefined) baseFields.Title = updates.sessionTitle;
 
-    await graphPatch(`${await getSiteListUrlAsync("Sessions")}/${id}/fields`, fields);
+    if (
+      updates.notes !== undefined ||
+      updates.meetingUrl !== undefined ||
+      updates.candidateType !== undefined ||
+      updates.sessionTitle !== undefined ||
+      updates.attachmentUrl !== undefined ||
+      updates.sessionDetailsOverride !== undefined
+    ) {
+      baseFields.Notes = packNotesWithMeta(merged.notes, {
+        meetingUrl: merged.meetingUrl,
+        candidateType: merged.candidateType,
+        sessionTitle: merged.sessionTitle,
+        attachmentUrl: merged.attachmentUrl,
+        sessionDetailsOverride: merged.sessionDetailsOverride,
+      });
+    }
+
+    const extendedFields: Record<string, unknown> = { ...baseFields };
+    if (updates.meetingUrl !== undefined) extendedFields[SESS_COL.meetingUrl] = updates.meetingUrl;
+    if (updates.notes !== undefined) extendedFields[SESS_COL.studentNotes] = updates.notes;
+    if (updates.attachmentUrl !== undefined) extendedFields[SESS_COL.attachmentUrl] = updates.attachmentUrl;
+    if (updates.sessionTitle !== undefined) extendedFields.SessionTitle = updates.sessionTitle;
+    if (updates.candidateType !== undefined) extendedFields[SESS_COL.candidateType] = updates.candidateType;
+    if (updates.sessionDetailsOverride !== undefined) extendedFields[SESS_COL.sessionDetailsOverride] = updates.sessionDetailsOverride;
+
+    try {
+      await graphPatch(itemFieldsUrl, extendedFields);
+    } catch {
+      if (Object.keys(baseFields).length > 0) {
+        await graphPatch(itemFieldsUrl, baseFields);
+      }
+    }
+
+    if (updates.status === "completed") {
+      const completedAt = new Date().toISOString();
+      const sObj = (merged as Session) || (await getSessionById(id).catch(() => null));
+      if (sObj && sObj.expertId) {
+        const existingPayments = await getExpertPayments(sObj.expertId).catch(() => []);
+        if (!existingPayments.some((p) => String(p.sessionId) === String(id))) {
+          await createExpertPayment({
+            expertId: sObj.expertId,
+            expertName: sObj.expertName || "Expert",
+            sessionId: String(id),
+            customerId: sObj.customerId || sObj.customerPackageId || "",
+            customerName: sObj.customerName || "Candidate",
+            partnerId: sObj.partnerId || "",
+            amount: 2000,
+            currency: "BDT",
+            status: "approved",
+            eligibleAt: completedAt,
+            approvedAt: completedAt,
+            notes: sObj.sessionTitle || `Session #${sObj.sessionNumber} Honorarium`,
+            createdAt: completedAt,
+          }).catch(() => {});
+        }
+      }
+    }
   });
 }
 
@@ -1880,20 +2076,74 @@ export async function completeSession(
   expertNotes: string,
   durationMinutes: number
 ): Promise<void> {
-  const { graphPatch, getSiteListUrlAsync } = await import("@/lib/graph");
-  await graphPatch(`${await getSiteListUrlAsync("Sessions")}/${sessionId}/fields`, {
-    [SESS_COL.expertNotes]: expertNotes,
-    [SESS_COL.durationMinutes]: durationMinutes,
-    [SESS_COL.status]: "completed",
-    [SESS_COL.completedAt]: new Date().toISOString(),
-  });
+  const completedAt = new Date().toISOString();
+  let sessionObj = _globalSessionStore.get(sessionId) || null;
+  if (!sessionObj && sessionId && !sessionId.startsWith("sess_") && !sessionId.startsWith("temp-")) {
+    sessionObj = await getSessionById(sessionId).catch(() => null);
+  }
+  if (sessionObj) {
+    sessionObj = {
+      ...sessionObj,
+      expertNotes,
+      durationMinutes,
+      status: "completed",
+      completedAt,
+    };
+    _globalSessionStore.set(sessionId, sessionObj);
+  }
+  if (sessionId && !sessionId.startsWith("sess_") && !sessionId.startsWith("temp-")) {
+    const { graphPatch, getSiteListUrlAsync } = await import("@/lib/graph");
+    try {
+      await graphPatch(`${await getSiteListUrlAsync("Sessions")}/${sessionId}/fields`, {
+        [SESS_COL.expertNotes]: expertNotes,
+        [SESS_COL.durationMinutes]: durationMinutes,
+        [SESS_COL.status]: "completed",
+        [SESS_COL.completedAt]: completedAt,
+      });
+    } catch {
+      await graphPatch(`${await getSiteListUrlAsync("Sessions")}/${sessionId}/fields`, {
+        [SESS_COL.status]: "completed",
+      }).catch(() => {});
+    }
+  }
+
+  // Automatically record 2,000 BDT honorarium for completed session if not already recorded
+  if (sessionObj && sessionObj.expertId) {
+    try {
+      const existingPayments = await getExpertPayments(sessionObj.expertId);
+      const alreadyExists = existingPayments.some((p) => String(p.sessionId) === String(sessionId));
+      if (!alreadyExists) {
+        await createExpertPayment({
+          expertId: sessionObj.expertId,
+          expertName: sessionObj.expertName || "Expert",
+          sessionId: String(sessionId),
+          customerId: sessionObj.customerId || sessionObj.customerPackageId || "",
+          customerName: sessionObj.customerName || "Candidate",
+          partnerId: sessionObj.partnerId || "",
+          amount: 2000,
+          currency: "BDT",
+          status: "approved",
+          eligibleAt: completedAt,
+          approvedAt: completedAt,
+          notes: sessionObj.sessionTitle || `Session #${sessionObj.sessionNumber} Honorarium`,
+          createdAt: completedAt,
+        });
+      }
+    } catch (err) {
+      console.warn("Auto-create 2000 BDT expert honorarium skipped:", err);
+    }
+  }
 }
 
 // ============================================================
 // Expert Payments
 // ============================================================
+const _globalExpertPaymentStore: Map<string, ExpertPayment> =
+  (globalThis as any).__sccg_expert_payment_store || new Map<string, ExpertPayment>();
+(globalThis as any).__sccg_expert_payment_store = _globalExpertPaymentStore;
+
 export async function getExpertPayments(expertId?: string, partnerId?: string): Promise<ExpertPayment[]> {
-  return runSafe(async () => {
+  const spPayments = await runSafe(async () => {
     const { graphGet, getSiteListUrlAsync, escapeOData } = await import("@/lib/graph");
     const filters: string[] = [];
     if (expertId) filters.push(`fields/ExpertId eq '${escapeOData(expertId)}'`);
@@ -1911,11 +2161,11 @@ export async function getExpertPayments(expertId?: string, partnerId?: string): 
         customerId: String(f.CustomerId || ""),
         customerName: f.CustomerName ? String(f.CustomerName) : undefined,
         partnerId: String(f.PartnerId || ""),
-        amount: Number(f.Amount || 0),
-        currency: String(f.Currency || "EUR"),
+        amount: Number(f.Amount || 2000),
+        currency: String(f.Currency || "BDT"),
         amountEur: f.AmountEUR ? Number(f.AmountEUR) : undefined,
         conversionRate: f.ConversionRate ? Number(f.ConversionRate) : undefined,
-        status: String(f.Status || "pending") as ExpertPayment["status"],
+        status: String(f.Status || "approved") as ExpertPayment["status"],
         eligibleAt: f.EligibleAt ? String(f.EligibleAt) : undefined,
         approvedAt: f.ApprovedAt ? String(f.ApprovedAt) : undefined,
         paidAt: f.PaymentDate ? String(f.PaymentDate) : undefined,
@@ -1924,10 +2174,42 @@ export async function getExpertPayments(expertId?: string, partnerId?: string): 
         createdAt: String(f.CreatedAt || ""),
       } as ExpertPayment;
     });
-  }, () => []);
+  }, () => [] as ExpertPayment[]);
+
+  for (const p of spPayments) {
+    _globalExpertPaymentStore.set(p.id, p);
+  }
+
+  const combined = new Map<string, ExpertPayment>();
+  for (const p of spPayments) {
+    combined.set(p.id, p);
+  }
+  for (const p of _globalExpertPaymentStore.values()) {
+    if (!combined.has(p.id)) {
+      if (expertId && p.expertId !== expertId) continue;
+      if (partnerId && p.partnerId !== partnerId) continue;
+      combined.set(p.id, p);
+    }
+  }
+
+  return Array.from(combined.values()).sort((a, b) => {
+    const timeA = new Date(a.createdAt || a.eligibleAt || 0).getTime();
+    const timeB = new Date(b.createdAt || b.eligibleAt || 0).getTime();
+    return timeB - timeA;
+  });
 }
 
 export async function approveExpertPayment(id: string, adminId: string): Promise<void> {
+  const existing = _globalExpertPaymentStore.get(id);
+  if (existing) {
+    _globalExpertPaymentStore.set(id, {
+      ...existing,
+      status: "approved",
+      approvedAt: new Date().toISOString(),
+      approvedBy: adminId,
+    });
+  }
+  if (id.startsWith("ep_")) return;
   const { graphPatch, getSiteListUrlAsync } = await import("@/lib/graph");
   await graphPatch(`${await getSiteListUrlAsync("ExpertPayments")}/${id}/fields`, {
     Status: "approved",
@@ -1937,6 +2219,15 @@ export async function approveExpertPayment(id: string, adminId: string): Promise
 }
 
 export async function markExpertPaymentPaid(id: string): Promise<void> {
+  const existing = _globalExpertPaymentStore.get(id);
+  if (existing) {
+    _globalExpertPaymentStore.set(id, {
+      ...existing,
+      status: "paid",
+      paidAt: new Date().toISOString(),
+    });
+  }
+  if (id.startsWith("ep_")) return;
   const { graphPatch, getSiteListUrlAsync } = await import("@/lib/graph");
   await graphPatch(`${await getSiteListUrlAsync("ExpertPayments")}/${id}/fields`, {
     Status: "paid",
@@ -1944,7 +2235,53 @@ export async function markExpertPaymentPaid(id: string): Promise<void> {
   });
 }
 
+export async function updateExpertPaymentRecord(
+  id: string,
+  updates: {
+    status?: ExpertPayment["status"];
+    notes?: string;
+    amount?: number;
+    currency?: string;
+    adminId?: string;
+  }
+): Promise<void> {
+  const now = new Date().toISOString();
+  const existing = _globalExpertPaymentStore.get(id);
+  if (existing) {
+    _globalExpertPaymentStore.set(id, {
+      ...existing,
+      ...(updates.status ? { status: updates.status } : {}),
+      ...(updates.notes !== undefined ? { notes: updates.notes } : {}),
+      ...(updates.amount !== undefined ? { amount: updates.amount } : {}),
+      ...(updates.currency !== undefined ? { currency: updates.currency } : {}),
+      ...(updates.status === "approved" ? { approvedAt: now, approvedBy: updates.adminId } : {}),
+      ...(updates.status === "paid" ? { paidAt: now } : {}),
+    });
+  }
+  if (id.startsWith("ep_")) return;
+  const { graphPatch, getSiteListUrlAsync } = await import("@/lib/graph");
+  const fields: Record<string, unknown> = {};
+  if (updates.status) fields.Status = updates.status;
+  if (updates.notes !== undefined) fields.Notes = updates.notes;
+  if (updates.amount !== undefined) fields.Amount = updates.amount;
+  if (updates.currency !== undefined) fields.Currency = updates.currency;
+  if (updates.status === "approved") {
+    fields.ApprovedAt = now;
+    if (updates.adminId) fields.ApprovedBy = updates.adminId;
+  }
+  if (updates.status === "paid") {
+    fields.PaymentDate = now;
+  }
+  if (Object.keys(fields).length > 0) {
+    await graphPatch(`${await getSiteListUrlAsync("ExpertPayments")}/${id}/fields`, fields);
+  }
+}
+
 export async function createExpertPayment(payment: Omit<ExpertPayment, "id">): Promise<ExpertPayment> {
+  const fallbackId = `ep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const paymentObj: ExpertPayment = { ...payment, id: fallbackId };
+  _globalExpertPaymentStore.set(fallbackId, paymentObj);
+
   const { graphPost, getSiteListUrlAsync } = await import("@/lib/graph");
   try {
     const res = await graphPost<{ id: string }>(await getSiteListUrlAsync("ExpertPayments"), {
@@ -1966,10 +2303,15 @@ export async function createExpertPayment(payment: Omit<ExpertPayment, "id">): P
         CreatedAt: payment.createdAt,
       },
     });
-    return { ...payment, id: String(res.id) } as ExpertPayment;
+    if (res?.id) {
+      _globalExpertPaymentStore.delete(fallbackId);
+      paymentObj.id = String(res.id);
+      _globalExpertPaymentStore.set(paymentObj.id, paymentObj);
+    }
+    return paymentObj;
   } catch (err) {
     console.error("createExpertPayment live write failed:", err);
-    return { ...payment, id: "failed" } as ExpertPayment;
+    return paymentObj;
   }
 }
 
@@ -3783,122 +4125,224 @@ export async function createCertificate(data: Omit<SchoolCertificate, "id">): Pr
 // SCCG Gift Cards
 // ============================================================
 
-export async function getGiftCards(userId?: string): Promise<SccgCard[]> {
-  const { graphGetSafe, getSiteListUrlAsync } = await import("@/lib/graph");
-  let url = `${await getSiteListUrlAsync("GiftCards")}?$expand=fields`;
-  if (userId) url += `&$filter=fields/IssuedToUserId eq '${userId}'`;
+function mapGiftCardItem(item: { id?: string | number; fields?: Record<string, any> }): SccgCard {
+  const f = item.fields || {};
+  const bal = Number(f.Balance ?? f.CurrentBalance ?? 0);
+  const initBal = Number(f.InitialBalance ?? f.Balance ?? bal);
+  let meta: Record<string, any> = {};
+  if (typeof f.Title === "string" && f.Title.startsWith("{")) {
+    try {
+      meta = JSON.parse(f.Title);
+    } catch {
+      meta = {};
+    }
+  }
+  const design = (f.Design || meta.designTemplate || "standard") as SccgCard["designTemplate"];
+  const tier = (meta.tier || (design === "premium" ? "premium" : "standard")) as SccgCard["tier"];
+  return {
+    id: String(item.id || f.id || ""),
+    sccgId: String(f.SccgId || ""),
+    cardNumber: String(f.CardNumber || ""),
+    pinHash: String(f.PinHash || ""),
+    pinAttempts: Number(f.PinAttempts || 0),
+    status: (f.Status || "active") as SccgCard["status"],
+    initialBalance: Number(meta.initialBalance || initBal || bal),
+    currentBalance: bal,
+    balance: bal,
+    currency: (meta.currency || "EUR") as "EUR" | "BDT",
+    tier,
+    designTemplate: design,
+    clientId: f.ClientId ? String(f.ClientId) : undefined,
+    clientName: f.ClientName ? String(f.ClientName) : (f.IssuedToName ? String(f.IssuedToName) : undefined),
+    clientEmail: f.ClientEmail ? String(f.ClientEmail) : (f.IssuedToEmail ? String(f.IssuedToEmail) : undefined),
+    issuedToUserId: String(f.IssuedToUserId || ""),
+    issuedToName: String(f.IssuedToName || f.ClientName || ""),
+    issuedToEmail: String(f.IssuedToEmail || f.ClientEmail || ""),
+    issuedByUserId: String(f.IssuedByUserId || ""),
+    issuedBy: meta.issuedBy || String(f.IssuedByUserId || "SCCG Admin"),
+    notes: meta.notes || (typeof f.Title === "string" && !f.Title.startsWith("{") ? f.Title : undefined),
+    qrCodeData: meta.plainPin ? String(meta.plainPin) : undefined,
+    activatedAt: String(f.IssuedAt || f.Created || new Date().toISOString()),
+    issuedAt: String(f.IssuedAt || f.Created || new Date().toISOString()),
+    expiresAt: String(f.ExpiresAt || ""),
+    lastUsedAt: f.LastUsedAt ? String(f.LastUsedAt) : undefined,
+  };
+}
 
-  const res = await graphGetSafe<{ value: Array<{ fields: Record<string, any> }> }>(url);
-  if (!res || !res.value) return [];
+export async function getGiftCards(userId?: string, userEmail?: string): Promise<SccgCard[]> {
+  return runSafe(async () => {
+    const { graphGetSafe, getSiteListUrlAsync } = await import("@/lib/graph");
+    const url = `${await getSiteListUrlAsync("GiftCards")}?$expand=fields&$top=500`;
+    const res = await graphGetSafe<{ value: Array<{ id?: string; fields: Record<string, any> }> }>(url);
+    if (!res || !res.value) return [];
 
-  return res.value.map(item => {
-    const f = item.fields;
-    return {
-      id: f.id,
-      sccgId: f.SccgId,
-      cardNumber: f.CardNumber,
-      pinHash: f.PinHash,
-      status: f.Status,
-      currentBalance: Number(f.Balance || 0),
-      balance: Number(f.Balance || 0),
-      issuedToName: f.IssuedToName,
-      issuedAt: f.IssuedAt,
-    } as SccgCard;
-  });
+    const all = res.value.map(mapGiftCardItem);
+    all.sort((a, b) => new Date(b.issuedAt || 0).getTime() - new Date(a.issuedAt || 0).getTime());
+
+    if (!userId && !userEmail) return all;
+
+    const cleanEmail = (userEmail || "").trim().toLowerCase();
+    return all.filter((c) => {
+      if (userId && c.issuedToUserId === userId) return true;
+      if (userId && c.clientId === userId) return true;
+      if (cleanEmail && c.issuedToEmail.trim().toLowerCase() === cleanEmail) return true;
+      if (cleanEmail && (c.clientEmail || "").trim().toLowerCase() === cleanEmail) return true;
+      return false;
+    });
+  }, () => []);
 }
 
 export async function getGiftCardById(id: string): Promise<GiftCard | null> {
-  return null;
+  return runSafe(async () => {
+    const { graphGetSafe, getSiteListUrlAsync } = await import("@/lib/graph");
+    const listUrl = await getSiteListUrlAsync("GiftCards");
+    const item = await graphGetSafe<{ id?: string; fields: Record<string, any> }>(`${listUrl}/${encodeURIComponent(id)}?$expand=fields`);
+    if (item && item.fields && Object.keys(item.fields).length > 0) {
+      return mapGiftCardItem(item);
+    }
+    const all = await getGiftCards();
+    return all.find((c) => c.id === id || c.sccgId === id || c.cardNumber === id) || null;
+  }, () => null);
 }
 
 export async function getGiftCardByNumber(cardNumber: string): Promise<SccgCard | null> {
-  
-  const { graphGetSafe, getSiteListUrlAsync } = await import("@/lib/graph");
-  const url = `${await getSiteListUrlAsync("GiftCards")}?$filter=fields/CardNumber eq '${cardNumber}'&$expand=fields`;
-  const res = await graphGetSafe<{ value: Array<{ fields: Record<string, any> }> }>(url);
-  
-  if (!res || !res.value || res.value.length === 0) return null;
-  const f = res.value[0].fields;
-  return {
-    id: f.id,
-    sccgId: f.SccgId,
-    cardNumber: f.CardNumber,
-    pinHash: f.PinHash,
-    status: f.Status,
-    currentBalance: Number(f.Balance || 0),
-    balance: Number(f.Balance || 0),
-    issuedToUserId: f.IssuedToUserId,
-    issuedToName: f.IssuedToName,
-  } as SccgCard;
+  return runSafe(async () => {
+    const normalized = cardNumber.trim().toUpperCase().replace(/\s+/g, "");
+    const { graphGetSafe, getSiteListUrlAsync, escapeOData } = await import("@/lib/graph");
+    const url = `${await getSiteListUrlAsync("GiftCards")}?$filter=fields/CardNumber eq '${escapeOData(normalized)}'&$expand=fields`;
+    const res = await graphGetSafe<{ value: Array<{ id?: string; fields: Record<string, any> }> }>(url);
+
+    if (res?.value && res.value.length > 0) {
+      return mapGiftCardItem(res.value[0]);
+    }
+    const all = await getGiftCards();
+    return (
+      all.find(
+        (c) =>
+          c.cardNumber.trim().toUpperCase().replace(/[\s-]+/g, "") ===
+            normalized.replace(/[\s-]+/g, "") ||
+          c.sccgId.trim().toUpperCase() === normalized
+      ) || null
+    );
+  }, () => null);
 }
 
-export async function createGiftCard(data: Omit<SccgCard, "id">): Promise<SccgCard> {
+export async function createGiftCard(data: Omit<SccgCard, "id"> & { plainPin?: string }): Promise<SccgCard> {
   const { graphPost, getSiteListUrlAsync } = await import("@/lib/graph");
-  const res = await graphPost<any>(await getSiteListUrlAsync("GiftCards"), {
-    fields: {
-      SccgId: data.sccgId,
-      CardNumber: data.cardNumber,
-      PinHash: data.pinHash,
-      Status: data.status,
-      Balance: data.balance,
-      IssuedToUserId: data.issuedToUserId,
-      IssuedToName: data.issuedToName,
-      IssuedToEmail: data.issuedToEmail,
-      IssuedAt: data.issuedAt,
-      ExpiresAt: data.expiresAt,
-    }
+  const validDesigns = ["standard", "premium", "birthday", "corporate"];
+  const designVal = validDesigns.includes(data.designTemplate) ? data.designTemplate : "standard";
+
+  const metaJson = JSON.stringify({
+    initialBalance: data.initialBalance ?? data.balance,
+    currency: data.currency || "EUR",
+    tier: data.tier || "standard",
+    notes: data.notes || "",
+    issuedBy: data.issuedBy || "SCCG Admin",
+    plainPin: data.plainPin || data.qrCodeData || undefined,
   });
 
-  return { ...data, id: res.id } as SccgCard;
+  const fields: Record<string, unknown> = {
+    Title: metaJson,
+    SccgId: data.sccgId,
+    CardNumber: data.cardNumber,
+    PinHash: data.pinHash,
+    PinAttempts: data.pinAttempts ?? 0,
+    Status: data.status || "active",
+    Balance: data.balance ?? data.currentBalance ?? 0,
+    Design: designVal,
+    ClientId: data.clientId || data.issuedToUserId || "",
+    ClientName: data.clientName || data.issuedToName || "",
+    ClientEmail: data.clientEmail || data.issuedToEmail || "",
+    IssuedToUserId: data.issuedToUserId || "",
+    IssuedToName: data.issuedToName || "",
+    IssuedToEmail: data.issuedToEmail || "",
+    IssuedByUserId: data.issuedByUserId || "",
+    IssuedAt: data.issuedAt || new Date().toISOString(),
+    ExpiresAt: data.expiresAt || new Date(Date.now() + 730 * 24 * 60 * 60 * 1000).toISOString(),
+  };
+
+  const res = await graphPost<any>(await getSiteListUrlAsync("GiftCards"), { fields });
+  return mapGiftCardItem({ id: res.id, fields: { ...fields, ...(res.fields || {}) } });
 }
 
 export async function updateGiftCard(id: string, data: Partial<SccgCard>): Promise<void> {
   try {
-    const { graphGet, graphPatch, getSiteListUrlAsync, escapeOData } = await import("@/lib/graph");
+    const { graphPatch, getSiteListUrlAsync } = await import("@/lib/graph");
     const listUrl = await getSiteListUrlAsync("GiftCards");
-    // Look up the SP item by stored Id field (genId).
-    const lookup = await graphGet<{ value: Array<{ id: string }> }>(
-      `${listUrl}?$expand=fields&$filter=fields/Id eq '${escapeOData(id)}'&$top=1`
-    );
-    const spItemId = lookup.value[0]?.id;
-    if (!spItemId) return;
     const fields: Record<string, unknown> = {};
     if (data.status !== undefined) fields.Status = data.status;
-    if (data.currentBalance !== undefined) fields.CurrentBalance = data.currentBalance;
     if (data.balance !== undefined) fields.Balance = data.balance;
+    else if (data.currentBalance !== undefined) fields.Balance = data.currentBalance;
     if (data.pinHash !== undefined) fields.PinHash = data.pinHash;
     if (data.pinAttempts !== undefined) fields.PinAttempts = data.pinAttempts;
     if (data.lastUsedAt !== undefined) fields.LastUsedAt = data.lastUsedAt;
-    if (data.notes !== undefined) fields.Notes = data.notes;
+    if (data.issuedToUserId !== undefined) fields.IssuedToUserId = data.issuedToUserId;
+    if (data.issuedToName !== undefined) fields.IssuedToName = data.issuedToName;
+    if (data.issuedToEmail !== undefined) fields.IssuedToEmail = data.issuedToEmail;
     if (Object.keys(fields).length === 0) return;
-    await graphPatch(`${listUrl}/${spItemId}/fields`, fields);
+    await graphPatch(`${listUrl}/${encodeURIComponent(id)}/fields`, fields);
   } catch (err) {
     console.error("updateGiftCard live write failed:", err);
   }
 }
 
-export async function getGiftCardTransactions(giftCardId: string): Promise<GiftCardTransaction[]> {
-  return [];
+export async function getGiftCardTransactions(giftCardId?: string): Promise<GiftCardTransaction[]> {
+  return runSafe(async () => {
+    const { graphGetSafe, getSiteListUrlAsync, escapeOData } = await import("@/lib/graph");
+    let url = `${await getSiteListUrlAsync("GiftCardTransactions")}?$expand=fields&$top=200`;
+    if (giftCardId) {
+      url += `&$filter=fields/GiftCardId eq '${escapeOData(giftCardId)}'`;
+    }
+    const res = await graphGetSafe<{ value: Array<{ id?: string; fields: Record<string, any> }> }>(url);
+    if (!res?.value) return [];
+    return res.value.map((item) => {
+      const f = item.fields || {};
+      return {
+        id: String(item.id || f.id || ""),
+        sccgCardId: String(f.GiftCardId || ""),
+        giftCardId: String(f.GiftCardId || ""),
+        transactionType: (f.TransactionType || f.Type || "redeem") as SccgCardTransactionType,
+        type: (f.Type || f.TransactionType || "redeem") as SccgCardTransactionType,
+        amount: Number(f.Amount || 0),
+        runningBalance: Number(f.RunningBalance ?? f.BalanceAfter ?? 0),
+        balanceAfter: Number(f.BalanceAfter ?? f.RunningBalance ?? 0),
+        description: String(f.Description || ""),
+        createdAt: String(f.CreatedAt || new Date().toISOString()),
+        createdBy: String(f.CreatedBy || "system"),
+      };
+    });
+  }, () => []);
 }
 
 export async function createGiftCardTransaction(data: Omit<GiftCardTransaction, "id">): Promise<GiftCardTransaction> {
-
   const { graphPost, getSiteListUrlAsync } = await import("@/lib/graph");
+  const validTxTypes = ["issue", "redeem", "topup", "refund", "adjust", "expire"];
+  const rawType = String(data.transactionType || data.type || "redeem");
+  const spTxType = validTxTypes.includes(rawType)
+    ? rawType
+    : rawType === "activation" || rawType === "load"
+    ? "issue"
+    : rawType === "purchase-usage"
+    ? "redeem"
+    : rawType === "top-up"
+    ? "topup"
+    : "adjust";
+
   const res = await graphPost<any>(await getSiteListUrlAsync("GiftCardTransactions"), {
     fields: {
-      GiftCardId: data.giftCardId,
-      TransactionType: data.transactionType,
-      Type: data.type,
+      GiftCardId: data.giftCardId || data.sccgCardId,
+      TransactionType: spTxType,
+      Type: rawType,
       Amount: data.amount,
-      RunningBalance: data.runningBalance,
-      BalanceAfter: data.balanceAfter,
-      Description: data.description,
-      CreatedAt: data.createdAt,
-      CreatedBy: data.createdBy,
+      RunningBalance: data.runningBalance ?? data.balanceAfter ?? 0,
+      BalanceAfter: data.balanceAfter ?? data.runningBalance ?? 0,
+      Description: data.description || "",
+      CreatedAt: data.createdAt || new Date().toISOString(),
+      CreatedBy: data.createdBy || "system",
     }
   });
 
-  return { ...data, id: res.id } as GiftCardTransaction;
+  return { ...data, id: String(res.id) } as GiftCardTransaction;
 }
 
 // ============================================================
@@ -4309,6 +4753,16 @@ const CAND_COL = {
 
 function mapCandidate(item: { id: string; fields: Record<string, unknown> }): Candidate {
   const f = item.fields;
+  const rawNotes = f[CAND_COL.notes] ? String(f[CAND_COL.notes]) : undefined;
+  let candidateType: string | undefined;
+  if (rawNotes && rawNotes.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(rawNotes);
+      if (parsed && typeof parsed.candidateType === "string") {
+        candidateType = parsed.candidateType;
+      }
+    } catch {}
+  }
   return {
     id: String(item.id),
     sccgId: String(f[CAND_COL.sccgId] || ""),
@@ -4316,6 +4770,7 @@ function mapCandidate(item: { id: string; fields: Record<string, unknown> }): Ca
     partnerId: String(f[CAND_COL.partnerId] || ""),
     partnerName: f[CAND_COL.partnerName] ? String(f[CAND_COL.partnerName]) : undefined,
     workflowCategory: String(f[CAND_COL.workflowCategory] || "Training & Language") as Candidate["workflowCategory"],
+    candidateType,
     currentStatus: String(f[CAND_COL.currentStatus] || "REGISTERED") as Candidate["currentStatus"],
     fullName: String(f[CAND_COL.fullName] || ""),
     dateOfBirth: String(f[CAND_COL.dateOfBirth] || ""),
@@ -4421,7 +4876,23 @@ export async function createCandidate(data: Omit<Candidate, "id">): Promise<Cand
   if (data.nationalId && data.nationalId.trim()) fields[CAND_COL.nationalId] = data.nationalId.trim();
   if (data.paymentMethod && data.paymentMethod.trim()) fields[CAND_COL.paymentMethod] = data.paymentMethod.trim();
   if (data.paymentReference && data.paymentReference.trim()) fields[CAND_COL.paymentReference] = data.paymentReference.trim();
-  if (data.notes && data.notes.trim()) fields[CAND_COL.notes] = data.notes.trim();
+
+  let finalNotes = data.notes?.trim() || "";
+  if (data.candidateType) {
+    let notesObj: Record<string, any> = {};
+    if (finalNotes.startsWith("{")) {
+      try {
+        notesObj = JSON.parse(finalNotes);
+      } catch {
+        notesObj = { customNotes: finalNotes };
+      }
+    } else if (finalNotes) {
+      notesObj = { customNotes: finalNotes };
+    }
+    notesObj.candidateType = data.candidateType;
+    finalNotes = JSON.stringify(notesObj);
+  }
+  if (finalNotes) fields[CAND_COL.notes] = finalNotes;
   if (data.updatedAt) fields[CAND_COL.updatedAt] = data.updatedAt;
 
   const res = await graphPost<{ id: string; fields: Record<string, unknown> }>(listUrl, { fields });

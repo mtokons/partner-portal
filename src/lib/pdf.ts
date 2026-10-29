@@ -389,3 +389,340 @@ export function generateCooperationCertificate(data: {
 
   return doc.output("blob") as unknown as Uint8Array;
 }
+
+export interface GiftCardPdfData {
+  sccgId: string;
+  cardNumber: string;
+  pin?: string;
+  recipientName: string;
+  recipientEmail?: string;
+  amount: number;
+  currency?: "EUR" | "BDT";
+  tier?: "standard" | "premium" | "platinum";
+  issuedAt: string;
+  expiresAt?: string;
+  notes?: string;
+  issuedBy?: string;
+}
+
+// jsPDF's built-in Helvetica/Courier only cover WinAnsi; map common Unicode punctuation to safe ASCII.
+function pdfSafe(text: string): string {
+  return text
+    .replace(/[\u2013\u2014]/g, "-")
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\u20AC\s?/g, "EUR ")
+    .replace(/[^\x20-\x7E\n\u00A0-\u00FF]/g, "");
+}
+
+let holoLogoCache: string | null | undefined;
+function loadHoloLogo(): string | null {
+  if (holoLogoCache !== undefined) return holoLogoCache;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const fs = require("fs") as typeof import("fs");
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const path = require("path") as typeof import("path");
+    const buf = fs.readFileSync(path.join(process.cwd(), "public", "assets", "sccg-logo-holo.png"));
+    holoLogoCache = `data:image/png;base64,${buf.toString("base64")}`;
+  } catch {
+    holoLogoCache = null;
+  }
+  return holoLogoCache;
+}
+// Cropped holographic logo is 640 x 240 px.
+const HOLO_LOGO_RATIO = 240 / 640;
+
+/**
+ * Generates an official printable A4 Gift Card & Award Certificate PDF.
+ * Includes the visual SCCG Gift Card with Card Number, Security PIN, Value (€25),
+ * recipient award details, and step-by-step instructions to use at Marketplace Checkout or Wallet.
+ */
+export function generateGiftCardPdf(data: GiftCardPdfData): Uint8Array {
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const holoLogo = loadHoloLogo();
+  data = {
+    ...data,
+    recipientName: pdfSafe(data.recipientName || ""),
+    notes: data.notes ? pdfSafe(data.notes) : data.notes,
+  };
+  const W = doc.internal.pageSize.getWidth(); // 210
+  const H = doc.internal.pageSize.getHeight(); // 297
+  const CX = W / 2;
+
+  const currencyLabel = data.currency === "BDT" ? "BDT" : "EUR";
+  const amountFormatted = `${currencyLabel} ${Number(data.amount || 0).toFixed(2)}`;
+  const issuedDateStr = (() => {
+    try {
+      return new Date(data.issuedAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+    } catch {
+      return data.issuedAt;
+    }
+  })();
+  const expiryDateStr = (() => {
+    if (!data.expiresAt) return "No Expiry";
+    try {
+      return new Date(data.expiresAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+    } catch {
+      return data.expiresAt;
+    }
+  })();
+  const cardExpiryShort = (() => {
+    if (!data.expiresAt) return "12/27";
+    try {
+      const d = new Date(data.expiresAt);
+      return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getFullYear()).slice(-2)}`;
+    } catch {
+      return "12/27";
+    }
+  })();
+
+  // ── Outer Page Border ──
+  doc.setFillColor(248, 250, 252);
+  doc.rect(0, 0, W, H, "F");
+
+  doc.setFillColor(255, 255, 255);
+  doc.roundedRect(12, 12, W - 24, H - 24, 4, 4, "F");
+  doc.setDrawColor(15, 76, 129);
+  doc.setLineWidth(0.6);
+  doc.roundedRect(12, 12, W - 24, H - 24, 4, 4, "S");
+
+  // ── Top Banner ──
+  doc.setFillColor(15, 76, 129); // #0F4C81
+  doc.roundedRect(12, 12, W - 24, 34, 4, 4, "F");
+  doc.rect(12, 30, W - 24, 16, "F"); // square bottom corners of banner
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(18);
+  doc.setTextColor(255, 255, 255);
+  doc.text("SCCG CAREER LAB", CX, 26, { align: "center" });
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10);
+  doc.setTextColor(191, 219, 254);
+  doc.text("OFFICIAL DIGITAL GIFT CARD & VOUCHER CERTIFICATE", CX, 34, { align: "center" });
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8.5);
+  doc.setTextColor(253, 224, 71);
+  doc.text(`VOUCHER ID: ${data.sccgId || "SCCG-GC"}`, CX, 41, { align: "center" });
+
+  // ── Award / Recipient Section ──
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(11);
+  doc.setTextColor(100, 116, 139);
+  doc.text("PRESENTED TO", CX, 58, { align: "center" });
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(22);
+  doc.setTextColor(15, 23, 42);
+  doc.text(data.recipientName || "Valued Participant", CX, 68, { align: "center" });
+
+  if (data.recipientEmail) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(10);
+    doc.setTextColor(100, 116, 139);
+    doc.text(data.recipientEmail, CX, 74, { align: "center" });
+  }
+
+  if (data.notes) {
+    doc.setFillColor(240, 249, 255);
+    doc.setDrawColor(186, 230, 253);
+    doc.roundedRect(28, 79, W - 56, 14, 3, 3, "FD");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9.5);
+    doc.setTextColor(3, 105, 161);
+    const noteLines = doc.splitTextToSize(`Award Note: ${data.notes}`, W - 66) as string[];
+    doc.text(noteLines[0] || "", CX, 87.5, { align: "center" });
+  }
+
+  // ── Visual SCCG Gift Card Graphic (Centered Card) ──
+  const cardW = 136;
+  const cardH = 84;
+  const cardX = (W - cardW) / 2;
+  const cardY = data.notes ? 97 : 86;
+
+  // Card shadow
+  doc.setFillColor(203, 213, 225);
+  doc.roundedRect(cardX + 1.5, cardY + 1.5, cardW, cardH, 6, 6, "F");
+
+  // Card body background (Rich dark navy/indigo)
+  doc.setFillColor(22, 33, 62); // #16213e
+  doc.roundedRect(cardX, cardY, cardW, cardH, 6, 6, "F");
+
+  // Decorative inner accent band
+  doc.setFillColor(15, 52, 96);
+  doc.roundedRect(cardX + 3, cardY + 3, cardW - 6, 22, 4, 4, "F");
+
+  // Faint holographic watermark across the card + crisp holographic seal
+  if (holoLogo) {
+    try {
+      const GState = (doc as unknown as { GState: new (o: { opacity: number }) => unknown }).GState;
+      const setG = (o: number) => (doc as unknown as { setGState: (g: unknown) => void }).setGState(new GState({ opacity: o }));
+      const wmW = cardW - 16;
+      setG(0.07);
+      doc.addImage(holoLogo, "PNG", cardX + 8, cardY + (cardH - wmW * HOLO_LOGO_RATIO) / 2 + 4, wmW, wmW * HOLO_LOGO_RATIO, "sccg-holo", "FAST");
+      setG(1);
+      const sealW = 56;
+      doc.addImage(holoLogo, "PNG", cardX + cardW - sealW - 8, cardY + 27, sealW, sealW * HOLO_LOGO_RATIO, "sccg-holo", "FAST");
+    } catch {
+      // Card still renders without the logo
+    }
+  }
+
+  // Brand top-left on card
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(11);
+  doc.setTextColor(255, 255, 255);
+  doc.text("SCCG CAREER LAB", cardX + 10, cardY + 13);
+
+  doc.setFillColor(52, 211, 153);
+  doc.circle(cardX + 11.2, cardY + 18.1, 1.1, "F");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.5);
+  doc.setTextColor(52, 211, 153); // Emerald
+  doc.text("VERIFIED GIFT CARD", cardX + 14, cardY + 19);
+
+  // Value top-right on card
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8);
+  doc.setTextColor(148, 163, 184);
+  doc.text("CARD VALUE", cardX + cardW - 10, cardY + 11, { align: "right" });
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(18);
+  doc.setTextColor(52, 211, 153);
+  doc.text(amountFormatted, cardX + cardW - 10, cardY + 20, { align: "right" });
+
+  // Gold EMV Chip
+  doc.setFillColor(250, 204, 21);
+  doc.roundedRect(cardX + 10, cardY + 30, 16, 11, 2, 2, "F");
+  doc.setDrawColor(161, 98, 7);
+  doc.setLineWidth(0.2);
+  doc.line(cardX + 10, cardY + 35.5, cardX + 26, cardY + 35.5);
+  doc.line(cardX + 15.3, cardY + 30, cardX + 15.3, cardY + 41);
+  doc.line(cardX + 20.6, cardY + 30, cardX + 20.6, cardY + 41);
+
+  // Card Number (Center prominent)
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7);
+  doc.setTextColor(148, 163, 184);
+  doc.text("GIFT CARD NUMBER", cardX + 10, cardY + 50);
+
+  doc.setFont("courier", "bold");
+  doc.setFontSize(14.5);
+  doc.setTextColor(255, 255, 255);
+  doc.text(data.cardNumber, cardX + 10, cardY + 57.5);
+
+  // Cardholder & PIN & Expiry bottom row on card
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(6.5);
+  doc.setTextColor(148, 163, 184);
+  doc.text("CARDHOLDER", cardX + 10, cardY + 69);
+  doc.text("SECURITY PIN", cardX + 78, cardY + 69);
+  doc.text("VALID THRU", cardX + cardW - 10, cardY + 69, { align: "right" });
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9.5);
+  doc.setTextColor(255, 255, 255);
+  const holderTrunc = (data.recipientName || "PARTICIPANT").toUpperCase().slice(0, 24);
+  doc.text(holderTrunc, cardX + 10, cardY + 75);
+
+  doc.setFont("courier", "bold");
+  doc.setFontSize(11);
+  doc.setTextColor(253, 224, 71); // Yellow highlight for PIN
+  doc.text(data.pin || "****", cardX + 78, cardY + 75);
+
+  doc.setFont("courier", "bold");
+  doc.setFontSize(9.5);
+  doc.setTextColor(255, 255, 255);
+  doc.text(cardExpiryShort, cardX + cardW - 10, cardY + 75, { align: "right" });
+
+  // ── Credentials Summary Box ──
+  const boxY = cardY + cardH + 7;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.4);
+  doc.roundedRect(24, boxY, W - 48, 28, 3, 3, "FD");
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9);
+  doc.setTextColor(71, 85, 105);
+  doc.text("CARD NUMBER:", 32, boxY + 9);
+  doc.text("SECURITY PIN:", 32, boxY + 17);
+  doc.text("CREDIT VALUE:", 32, boxY + 24);
+
+  doc.setFont("courier", "bold");
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 76, 129);
+  doc.text(data.cardNumber, 72, boxY + 9);
+
+  doc.setTextColor(180, 83, 9);
+  doc.text(data.pin || "See Portal / Email", 72, boxY + 17);
+
+  doc.setFont("helvetica", "bold");
+  doc.setTextColor(5, 150, 105);
+  doc.text(`${amountFormatted} (Redeemable on all SCCG Courses & Services)`, 72, boxY + 24);
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text(`Issued: ${issuedDateStr}`, W - 30, boxY + 9, { align: "right" });
+  doc.text(`Valid Until: ${expiryDateStr}`, W - 30, boxY + 17, { align: "right" });
+
+  // ── How to Use Instructions ──
+  const howY = boxY + 37;
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(12);
+  doc.setTextColor(15, 76, 129);
+  doc.text("HOW TO REDEEM YOUR GIFT CARD IN OUR SYSTEM", 24, howY);
+
+  doc.setDrawColor(226, 232, 240);
+  doc.line(24, howY + 2.5, W - 24, howY + 2.5);
+
+  const steps = [
+    {
+      title: "Option 1: Direct Discount at Marketplace Checkout (Recommended)",
+      desc: "1. Visit portal.mysccg.de/marketplace and add any course, language program, or career service package to your cart.\n2. Proceed to Checkout and enter your Gift Card Number (" + data.cardNumber + ") and Security PIN (" + (data.pin || "4-digit PIN") + ") in the 'Apply SCCG Gift Card' section.\n3. Your " + amountFormatted + " balance will be deducted immediately from your order total!",
+    },
+    {
+      title: "Option 2: Redeem into Your SCCG Wallet",
+      desc: "1. Sign in to your account at portal.mysccg.de and open 'SCCG Wallet & Identity' (/wallets).\n2. Enter your Card Number and Security PIN in the Redeem Center to convert your gift card balance into wallet credit for future purchases.",
+    },
+  ];
+
+  let curY = howY + 9;
+  for (const s of steps) {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(s.title, 24, curY);
+    curY += 4.5;
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    const lines = doc.splitTextToSize(pdfSafe(s.desc), W - 48) as string[];
+    for (const line of lines) {
+      doc.text(line, 26, curY);
+      curY += 4.2;
+    }
+    curY += 2.5;
+  }
+
+  // ── Footer ──
+  doc.setDrawColor(226, 232, 240);
+  doc.line(24, H - 22, W - 24, H - 22);
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8.5);
+  doc.setTextColor(15, 76, 129);
+  doc.text("SCCG Career Lab UG (haftungsbeschraenkt) · Germany", CX, H - 17, { align: "center" });
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7.5);
+  doc.setTextColor(148, 163, 184);
+  doc.text("Web: https://portal.mysccg.de  |  Support: service@mysccg.de  |  Non-transferable digital voucher for SCCG products & services.", CX, H - 13.5, { align: "center" });
+
+  return doc.output("arraybuffer") as unknown as Uint8Array;
+}

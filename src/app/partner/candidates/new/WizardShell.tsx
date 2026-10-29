@@ -37,6 +37,7 @@ export interface WizardState {
     nationalId?: string;
     nationality: string;
     country: string;
+    candidateType?: string;
     workflowCategory: WorkflowCategory;
   };
   selectedServices: SelectedService[];
@@ -77,6 +78,7 @@ interface ExistingCandidateData {
   nationalId?: string;
   nationality: string;
   country: string;
+  candidateType?: string;
   workflowCategory: WorkflowCategory;
 }
 
@@ -130,6 +132,7 @@ export function WizardShell({
           nationalId: existingCandidate.nationalId || "",
           nationality: existingCandidate.nationality,
           country: existingCandidate.country,
+          candidateType: existingCandidate.candidateType || "Ausbildung",
           workflowCategory: existingCandidate.workflowCategory || "Training & Language",
         }
       : {
@@ -139,6 +142,7 @@ export function WizardShell({
           phone: prefill?.phone || "",
           nationality: "",
           country: "",
+          candidateType: "Ausbildung",
           workflowCategory: "Training & Language",
         },
     selectedServices: [],

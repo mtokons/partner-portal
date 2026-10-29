@@ -4,8 +4,13 @@ import AssignExpertClient from "./AssignExpertClient";
 
 export const dynamic = "force-dynamic";
 
-export default async function AssignExpertPage() {
+export default async function AssignExpertPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ candidateId?: string }>;
+}) {
   await requireSccgAccess();
+  const resolvedSearchParams = searchParams ? await searchParams : undefined;
   const result = await fetchAssignExpertDataAction();
 
   return (
@@ -21,7 +26,11 @@ export default async function AssignExpertPage() {
           {result.error || "Failed to load data."}
         </div>
       ) : (
-        <AssignExpertClient packages={result.data.packages} experts={result.data.experts} />
+        <AssignExpertClient
+          packages={result.data.packages}
+          experts={result.data.experts}
+          initialCandidateId={resolvedSearchParams?.candidateId}
+        />
       )}
     </div>
   );

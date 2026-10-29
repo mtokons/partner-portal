@@ -12,6 +12,9 @@ const DEFAULT_SENDER = process.env.O365_SENDER_USER_ID || "portal@mysccg.de";
 export interface SendEmailParams {
   to: string;
   toName?: string;
+  toPhone?: string; // Optional WhatsApp / phone number for simultaneous WhatsApp notification
+  whatsappMessage?: string; // Optional custom WhatsApp text override
+  skipWhatsApp?: boolean;
   subject: string;
   htmlBody: string;
   attachments?: EmailAttachment[];
@@ -28,7 +31,8 @@ export interface EmailAttachment {
 }
 
 /**
- * Send an email via Microsoft Graph API / Office 365.
+ * Send an email via Microsoft Graph API / Office 365, and simultaneously dispatch
+ * a WhatsApp notification if a phone number or WhatsApp provider is available.
  */
 export async function sendEmailViaGraph(params: SendEmailParams): Promise<void> {
   const sender = params.senderUserId || DEFAULT_SENDER;
@@ -73,6 +77,23 @@ export async function sendEmailViaGraph(params: SendEmailParams): Promise<void> 
   };
 
   await graphPost(`/users/${sender}/sendMail`, body);
+
+  // Simultaneously trigger WhatsApp notification (non-blocking)
+  if (!params.skipWhatsApp) {
+    try {
+      const { sendWhatsAppNotification } = await import("@/lib/whatsapp");
+      await sendWhatsAppNotification({
+        toPhone: params.toPhone,
+        toEmail: params.to,
+        toName: params.toName,
+        subject: params.subject,
+        textMessage: params.whatsappMessage,
+        htmlBody: params.htmlBody,
+      });
+    } catch (waErr: any) {
+      console.warn("[sendEmailViaGraph] Non-fatal WhatsApp dispatch error:", waErr?.message);
+    }
+  }
 }
 
 // ── Email Templates ──
@@ -710,6 +731,8 @@ export async function buildSessionEmailTemplateAsync(data: {
   role: "candidate" | "expert";
   sessionNumber: number;
   scheduledAt?: string;
+  endDateTime?: string;
+  durationMinutes?: number;
   sessionTitle: string;
   sessionDetails: string;
   meetingUrl?: string;
@@ -731,24 +754,68 @@ export async function buildSessionEmailTemplateAsync(data: {
     template = null;
   }
 
-  const when = data.scheduledAt ? new Date(data.scheduledAt).toLocaleString("en-GB") : "TBD";
-  
+  const startDate = data.scheduledAt ? new Date(data.scheduledAt) : null;
+  const validStart = startDate && !Number.isNaN(startDate.getTime()) ? startDate : null;
+  const fixedDurationMinutes = data.durationMinutes || 60;
+  const endDate = data.endDateTime
+    ? new Date(data.endDateTime)
+    : validStart
+    ? new Date(validStart.getTime() + fixedDurationMinutes * 60 * 1000)
+    : null;
+  const validEnd = endDate && !Number.isNaN(endDate.getTime()) ? endDate : null;
+
+  const fmtDateTime = (d: Date) =>
+    d.toLocaleString("en-GB", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+
+  const startFormatted = validStart ? fmtDateTime(validStart) : "TBD";
+  const endFormatted = validEnd ? fmtDateTime(validEnd) : "TBD";
+  const when = validStart && validEnd
+    ? `${startFormatted} — ${endFormatted} (1 Hour)`
+    : startFormatted;
+
+  const meetingUrl = data.meetingUrl || "https://teams.microsoft.com";
+
   const variables = {
     RecipientName: data.recipientName,
     CandidateName: data.candidateName || "",
     ExpertName: data.expertName || "",
     SessionNumber: String(data.sessionNumber),
     ScheduledAt: when,
+    StartDateTime: startFormatted,
+    EndDateTime: endFormatted,
+    Duration: "1 Hour (60 minutes)",
     SessionTitle: data.sessionTitle,
     SessionDetails: data.sessionDetails,
-    MeetingUrl: data.meetingUrl || "TBD",
+    MeetingUrl: meetingUrl,
     AdditionalNotes: data.notes || "None",
   };
 
+  const meetingHtml = `
+    <div style="background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 18px; margin: 20px 0; text-align: center;">
+      <h4 style="margin: 0 0 8px; color: #1e40af; font-size: 15px;">📹 Microsoft Teams Online Meeting (1 Hour)</h4>
+      <p style="margin: 0 0 10px; font-size: 13px; color: #1e3a8a;">
+        <strong>Start:</strong> ${startFormatted} &nbsp;|&nbsp; <strong>End:</strong> ${endFormatted}
+      </p>
+      <div style="margin: 12px 0;">
+        <a href="${meetingUrl}" style="display: inline-block; background: linear-gradient(135deg, #4f46e5, #2563eb); color: #ffffff; padding: 12px 28px; border-radius: 8px; text-decoration: none; font-weight: bold; font-size: 15px;">Join Microsoft Teams Meeting</a>
+      </div>
+      <p style="font-size: 12px; color: #64748b; margin: 8px 0 0; word-break: break-all;">Teams Link: <a href="${meetingUrl}" style="color: #2563eb;">${meetingUrl}</a></p>
+    </div>
+  `;
+
   if (template && template.subjectTemplate?.trim() && template.htmlBodyTemplate?.trim()) {
     const subj = injectTemplateVariables(template.subjectTemplate, variables).trim();
-    const body = injectTemplateVariables(template.htmlBodyTemplate, variables).trim();
+    let body = injectTemplateVariables(template.htmlBodyTemplate, variables).trim();
     if (subj && body) {
+      if (!body.includes(meetingUrl)) {
+        body += meetingHtml;
+      }
       return { subject: subj, htmlBody: body };
     }
   }
@@ -777,17 +844,6 @@ export async function buildSessionEmailTemplateAsync(data: {
       </div>`
     : "";
 
-  const meetingUrl = data.meetingUrl || "https://portal.mysccg.de/customer/sessions";
-  const meetingHtml = `
-    <div style="background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 18px; margin: 20px 0; text-align: center;">
-      <h4 style="margin: 0 0 8px; color: #1e40af; font-size: 15px;">🌐 Online Meeting Link</h4>
-      <div style="margin: 12px 0;">
-        <a href="${meetingUrl}" style="display: inline-block; background: linear-gradient(135deg, #2563eb, #1d4ed8); color: #ffffff; padding: 12px 28px; border-radius: 8px; text-decoration: none; font-weight: bold; font-size: 15px;">Join Online Meeting</a>
-      </div>
-      <p style="font-size: 12px; color: #64748b; margin: 8px 0 0; word-break: break-all;">Direct Link: <a href="${meetingUrl}" style="color: #2563eb;">${meetingUrl}</a></p>
-    </div>
-  `;
-
   return {
     subject: subjectRole,
     htmlBody: `
@@ -810,8 +866,12 @@ export async function buildSessionEmailTemplateAsync(data: {
             <td style="padding: 8px 0; font-weight: 600; color: #0f172a;">Session #${data.sessionNumber}: ${sessionHeading}</td>
           </tr>
           <tr style="border-bottom: 1px solid #f1f5f9;">
-            <td style="padding: 8px 0; color: #64748b;">Date & Time</td>
-            <td style="padding: 8px 0; font-weight: 600; color: #2563eb;">${when}</td>
+            <td style="padding: 8px 0; color: #64748b;">Start Date & Time</td>
+            <td style="padding: 8px 0; font-weight: 600; color: #2563eb;">${startFormatted}</td>
+          </tr>
+          <tr style="border-bottom: 1px solid #f1f5f9;">
+            <td style="padding: 8px 0; color: #64748b;">End Date & Time</td>
+            <td style="padding: 8px 0; font-weight: 600; color: #2563eb;">${endFormatted} (1 Hour Fixed)</td>
           </tr>
           ${data.role === "candidate" && data.expertName ? `
           <tr style="border-bottom: 1px solid #f1f5f9;">

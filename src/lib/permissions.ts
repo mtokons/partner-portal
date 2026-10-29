@@ -70,8 +70,9 @@ const PERMISSION_MAP = {
   "payment.record": ["admin", "finance", "sccg-staff"],
   "payment.refund": ["admin", "finance", "sccg-staff"],
   "payout.approve": ["admin", "finance", "sccg-staff"],
-  "expert-payment.manage": ["admin", "sccg-staff"],
+  "expert-payment.manage": ["admin", "sccg-admin"],
   "partner.performance.view": ["admin", "sccg-staff"],
+  "whatsapp-group.manage": ["admin", "sccg-admin"],
 
   // Invoices
   "invoice.view.own": ["admin", "finance", "sccg-staff", "partner-individual", "partner-institutional", "expert", "customer"],

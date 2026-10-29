@@ -16,7 +16,8 @@ export default async function SessionDetailPage({ params }: { params: Promise<{ 
   const user = authSession.user as SessionUser;
 
   const session = await getSessionById(id);
-  if (!session || session.expertId !== user.id) notFound();
+  const mySessions = await (await import("@/lib/sharepoint")).getSessionsByExpert(user.expertId || user.id, user.email, user.name);
+  if (!session || !mySessions.some((s) => s.id === session.id)) notFound();
 
   const pkg = await getCustomerPackageById(session.customerPackageId);
 

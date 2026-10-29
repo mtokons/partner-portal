@@ -122,14 +122,16 @@ async function confirmMarketplacePaymentAndActivateServices(order: NonNullable<A
         }
       }
 
-      if (product && product.category === "Gift Card") {
+      if (product && (product.category === "Gift Card" || product.sku === "SCCG-GC" || /gift\s*card/i.test(product.name))) {
         for (let q = 0; q < item.quantity; q++) {
           try {
-            const { hash: __pinHash } = (await import("@/lib/pin")).generateGiftCardPinWithHash(4);
+            const { plain: __plainPin, hash: __pinHash } = (await import("@/lib/pin")).generateGiftCardPinWithHash(4);
             await createGiftCard({
               sccgId: `GC-${order.orderNumber}-${q + 1}`,
               cardNumber: generateGiftCardNumber(),
               pinHash: __pinHash,
+              plainPin: __plainPin,
+              qrCodeData: __plainPin,
               pinAttempts: 0,
               issuedToUserId: order.clientId,
               issuedToName: order.clientName || "",

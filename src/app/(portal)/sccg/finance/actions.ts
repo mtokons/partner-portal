@@ -1,10 +1,12 @@
 "use server";
 
 import { requirePermission } from "@/lib/permissions";
+import { requireSccgAdmin } from "@/lib/admin-guard";
 import { writeAuditLog } from "@/lib/audit-log";
 import { Repository } from "@/lib/repository";
+import { getWithdrawalRequests, updateWithdrawalRequestStatus } from "@/lib/withdrawals";
 import { createExpense, createNotification, createTransaction, getCandidates, getCustomers, getExpenses, getFinancials, getPartners, getTransactions } from "@/lib/sharepoint";
-import type { ExpertPayment, Transaction } from "@/types";
+import type { ExpertPayment, Transaction, WithdrawalRequest, WithdrawalStatus } from "@/types";
 
 export interface FinanceSummary {
   sccgRevenue: number;
@@ -46,10 +48,14 @@ export async function fetchFinanceSummaryAction(): Promise<{ success: boolean; d
   }
 }
 
-export async function fetchExpertPaymentsAction(): Promise<{ success: boolean; data?: ExpertPayment[]; error?: string }> {
+export async function fetchExpertPaymentsAction(): Promise<{ success: boolean; data?: ExpertPayment[]; withdrawals?: WithdrawalRequest[]; error?: string }> {
   try {
-    await requirePermission("expert-payment.manage");
-    return { success: true, data: await Repository.expertPayments.getAll() };
+    await requireSccgAdmin();
+    const [payments, withdrawals] = await Promise.all([
+      Repository.expertPayments.getAll(),
+      getWithdrawalRequests().catch(() => [] as WithdrawalRequest[]),
+    ]);
+    return { success: true, data: payments, withdrawals };
   } catch (err: any) {
     return { success: false, error: err.message || "Failed to load expert payments" };
   }
@@ -57,7 +63,7 @@ export async function fetchExpertPaymentsAction(): Promise<{ success: boolean; d
 
 export async function approveExpertPaymentAction(paymentId: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const user = await requirePermission("expert-payment.manage");
+    const user = await requireSccgAdmin();
     const payment = (await Repository.expertPayments.getAll()).find((item) => item.id === paymentId);
     if (!payment) return { success: false, error: "Expert payment not found" };
     await Repository.expertPayments.approve(paymentId, user.id);
@@ -71,7 +77,7 @@ export async function approveExpertPaymentAction(paymentId: string): Promise<{ s
 
 export async function markExpertPaymentPaidAction(paymentId: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const user = await requirePermission("expert-payment.manage");
+    const user = await requireSccgAdmin();
     const payment = (await Repository.expertPayments.getAll()).find((item) => item.id === paymentId);
     if (!payment) return { success: false, error: "Expert payment not found" };
     await Repository.expertPayments.markPaid(paymentId);
@@ -80,6 +86,114 @@ export async function markExpertPaymentPaidAction(paymentId: string): Promise<{ 
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message || "Failed to mark expert payment paid" };
+  }
+}
+
+export async function updateExpertPaymentAdminAction(
+  paymentId: string,
+  payload: {
+    status: ExpertPayment["status"];
+    notes?: string;
+    amount?: number;
+    currency?: string;
+  }
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const user = await requireSccgAdmin();
+    const payment = (await Repository.expertPayments.getAll()).find((item) => item.id === paymentId);
+    if (!payment) return { success: false, error: "Expert payment not found" };
+
+    await Repository.expertPayments.update(paymentId, {
+      status: payload.status,
+      notes: payload.notes,
+      amount: payload.amount,
+      currency: payload.currency,
+      adminId: user.id,
+    });
+
+    const commentText = payload.notes ? ` Note: ${payload.notes}` : "";
+    await createNotification({
+      userId: payment.expertId,
+      userType: "expert",
+      type: payload.status === "paid" ? "payment_received" : "payment_approved",
+      title: `Session Honorarium ${payload.status.toUpperCase()}`,
+      message: `Your session honorarium (${payload.currency || payment.currency} ${(payload.amount ?? payment.amount).toLocaleString()}) status was updated to "${payload.status}".${commentText}`,
+      read: false,
+      relatedId: paymentId,
+      createdAt: new Date().toISOString(),
+    }).catch(() => {});
+
+    await writeAuditLog({
+      action: "expert_payment.update",
+      actorId: user.id,
+      actorEmail: user.email,
+      targetId: paymentId,
+      targetType: "expertPayment",
+      metadata: payload,
+    });
+
+    const { revalidatePath } = await import("next/cache");
+    revalidatePath("/sccg/expert-payments");
+    revalidatePath("/expert/payments");
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err.message || "Failed to update expert payment" };
+  }
+}
+
+export async function updateWithdrawalRequestAdminAction(
+  withdrawalId: string,
+  payload: {
+    status: WithdrawalStatus;
+    adminComment?: string;
+    paymentReference?: string;
+    amount?: number;
+    currency?: "BDT" | "EUR";
+    paymentMethodType?: "bank_transfer" | "ewallet";
+    paymentMethodDetails?: string;
+  }
+): Promise<{ success: boolean; request?: WithdrawalRequest; error?: string }> {
+  try {
+    const user = await requireSccgAdmin();
+    const updated = await updateWithdrawalRequestStatus(withdrawalId, payload.status, {
+      adminComment: payload.adminComment,
+      paymentReference: payload.paymentReference,
+      amount: payload.amount,
+      currency: payload.currency,
+      paymentMethodType: payload.paymentMethodType,
+      paymentMethodDetails: payload.paymentMethodDetails,
+      processedBy: user.email || user.name || user.id,
+    });
+
+    const commentSuffix = payload.adminComment ? ` Admin comment: ${payload.adminComment}` : "";
+    const refSuffix = payload.paymentReference ? ` (Ref: ${payload.paymentReference})` : "";
+
+    await createNotification({
+      userId: updated.expertId,
+      userType: "expert",
+      type: payload.status === "paid" ? "payment_received" : "payment_approved",
+      title: `Withdrawal Request ${payload.status.toUpperCase()}`,
+      message: `Your withdrawal request of ${updated.currency} ${updated.amount.toLocaleString()} is now "${payload.status}"${refSuffix}.${commentSuffix}`,
+      read: false,
+      relatedId: withdrawalId,
+      createdAt: new Date().toISOString(),
+    }).catch(() => {});
+
+    await writeAuditLog({
+      action: "withdrawal_request.update",
+      actorId: user.id,
+      actorEmail: user.email,
+      targetId: withdrawalId,
+      targetType: "withdrawalRequest",
+      metadata: payload,
+    });
+
+    const { revalidatePath } = await import("next/cache");
+    revalidatePath("/sccg/expert-payments");
+    revalidatePath("/expert/payments");
+    return { success: true, request: updated };
+  } catch (err: any) {
+    return { success: false, error: err.message || "Failed to update withdrawal request" };
   }
 }
 

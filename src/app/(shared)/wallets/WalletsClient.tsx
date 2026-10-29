@@ -6,7 +6,7 @@ import type { CoinWallet, SccgCard } from "@/types";
 import SCCGCard from "@/components/ui/SCCGCard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
-import { Wallet, Coins, ArrowUpRight, TrendingUp, History, CreditCard, Gift, KeyRound, Loader2, Sparkles, CheckCircle } from "lucide-react";
+import { Wallet, Coins, ArrowUpRight, TrendingUp, History, CreditCard, Gift, KeyRound, Loader2, Sparkles, CheckCircle, Download } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -101,6 +101,32 @@ export default function WalletsClient() {
                      currency={activeCard?.currency}
                    />
                 </div>
+
+                {activeCard && (
+                  <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-muted/50 px-5 py-3.5 border">
+                    <div className="flex items-center gap-4 text-xs">
+                      <div>
+                        <span className="text-[10px] font-bold uppercase text-muted-foreground block">Card Number</span>
+                        <span className="font-mono font-black">{activeCard.cardNumber}</span>
+                      </div>
+                      {activeCard.qrCodeData && (
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-muted-foreground block">Security PIN</span>
+                          <span className="font-mono font-black text-amber-700 bg-amber-100 px-2 py-0.5 rounded">{activeCard.qrCodeData}</span>
+                        </div>
+                      )}
+                    </div>
+                    <a
+                      href={`/api/gift-card-pdf?id=${encodeURIComponent(activeCard.id)}${activeCard.qrCodeData ? `&pin=${encodeURIComponent(activeCard.qrCodeData)}` : ""}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary text-white text-xs font-bold shadow-sm hover:opacity-90 transition-opacity"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download Gift Card PDF
+                    </a>
+                  </div>
+                )}
              </div>
              
              <div className="bg-muted/30 p-8 grid grid-cols-2 sm:grid-cols-4 gap-4 mt-4">

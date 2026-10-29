@@ -44,6 +44,7 @@ export default async function SccgRegisterCandidatePage({
           nationalId: existingCandidate.nationalId,
           nationality: existingCandidate.nationality,
           country: existingCandidate.country,
+          candidateType: existingCandidate.candidateType,
           workflowCategory: existingCandidate.workflowCategory,
         } : undefined}
         prefill={!existingCandidate && (email || name) ? { name: name || "", email: email || "", phone: "", notes: "" } : undefined}
