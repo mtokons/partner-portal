@@ -1,10 +1,19 @@
 "use client";
 
 import { Fragment, useEffect, useMemo, useState, useTransition } from "react";
-import { ChevronDown, ChevronUp, Send, Save, Search, UserCheck, CalendarCheck, Paperclip, Sparkles, BookOpen, Briefcase, GraduationCap, Languages } from "lucide-react";
+import { ChevronDown, ChevronUp, Send, Save, Search, UserCheck, CalendarCheck, Paperclip, Sparkles } from "lucide-react";
 import type { Session } from "@/types";
 import type { AssignExpertPackageRow } from "./actions";
 import { SearchableCombobox } from "@/components/ui/SearchableCombobox";
+import {
+  CT_AUSBILDUNG_OC,
+  CT_STUDENT_VISA,
+  DEFAULT_SESSION_TEMPLATES,
+  detailsToText,
+  findSessionTemplate,
+  normalizeCandidateType,
+  type SessionTemplate,
+} from "@/lib/session-templates-shared";
 import {
   assignExpertAction,
   fetchPackageSessionsAction,
@@ -12,6 +21,12 @@ import {
   updateSessionScheduleAction,
   assignSessionAction
 } from "./actions";
+import {
+  BOOKING_TZ,
+  detectBrowserTimeZone,
+  formatDualIsoDateTime,
+  getTimeZoneInfo,
+} from "@/lib/session-booking-shared";
 
 interface ExpertOption {
   id: string;
@@ -38,221 +53,36 @@ function toLocalInputValue(iso?: string) {
   return local.toISOString().slice(0, 16);
 }
 
-export const SESSION_CATEGORIES = [
-  { id: "Student Visa", label: "Academic / Student Visa", icon: GraduationCap },
-  { id: "Ausbildung", label: "Ausbildung (Vocational Training)", icon: BookOpen },
-  { id: "Employment", label: "Employment / Opportunity Card / Job Seeker", icon: Briefcase },
-  { id: "Training & Language", label: "Training & Language", icon: Languages },
-] as const;
-
-// Comprehensive Logic Mapping for 1-5 Sessions Across All Service Tracks
-export const SESSION_LOGIC: Record<string, Record<number, { title: string; details: string[] }>> = {
-  "Student Visa": {
-    1: {
-      title: "Profile Assessment & Academic Pathway",
-      details: [
-        "Academic profile evaluation & qualification verification",
-        "Anabin & Uni-Assist eligibility checking",
-        "University & course shortlisting consultation",
-        "Personalized study roadmap and application timeline"
-      ]
-    },
-    2: {
-      title: "1st Academic Session: Initial Preparation & CV Architecture",
-      details: [
-        "Review academic background, transcripts, and technical skills",
-        "Provide in-depth feedback to improve German-standard academic CV",
-        "Draft and structure Statement of Purpose / Motivation Letter",
-        "Outline language certificate requirements (IELTS/TOEFL/TestDaF) and deadlines"
-      ]
-    },
-    3: {
-      title: "2nd Academic Session: Document Finalization & Application Strategy",
-      details: [
-        "Review and finalize academic CV and Motivation Letter",
-        "Uni-Assist portal profile setup and documentation verification",
-        "Ensure all certified translations and apostilles meet German university standards",
-        "Finalize priority university application list"
-      ]
-    },
-    4: {
-      title: "3rd Academic Session: Advance Application Support & Submission",
-      details: [
-        "Tailor applications to specific university degree requirements",
-        "Detailed quality check on all uploaded application documents",
-        "Live guidance on application submission process and fee handling",
-        "Post-submission tracking and faculty correspondence management"
-      ]
-    },
-    5: {
-      title: "4th Academic Session: Final Review, Scholarship & Career Planning",
-      details: [
-        "Admission offer review and formal enrollment acceptance",
-        "Identify DAAD and institution-specific scholarships aligned with profile",
-        "German student visa dossier preparation and Sperrkonto (Blocked Account) guidance",
-        "Part-time student work (Werkstudent) and long-term career planning in Germany"
-      ]
-    }
-  },
-  "Ausbildung": {
-    1: {
-      title: "Profile Assessment & Vocational Track Consultation",
-      details: [
-        "Educational background and secondary school credential assessment",
-        "German language level check (B1/B2 vocational requirement)",
-        "Sector consultation (Nursing, IT, Hospitality, Mechatronics, Crafts)",
-        "Step-by-step vocational training roadmap and application timeline"
-      ]
-    },
-    2: {
-      title: "1st Professional Session: Career Consultation & Document Review",
-      details: [
-        "Review and optimize resume (Tabellarischer Lebenslauf) for German employers",
-        "Draft tailored cover letter (Anschreiben) for specific Ausbildung openings",
-        "Identify regional chambers (IHK/HWK) and accredited training companies",
-        "Overview of dual vocational training system (Berufsschule + Betrieb)"
-      ]
-    },
-    3: {
-      title: "2nd Professional Session: Advanced Application Strategies & Document Finalization",
-      details: [
-        "Advanced application strategies on German portals (Azubi.de, Ausbildung.de, Arbeitsagentur)",
-        "Customizing applications and direct speculative outreach (Initiativbewerbung)",
-        "Document certification and school leaving certificate recognition (Zeugnisanerkennung)",
-        "Tracking company responses and follow-up communication"
-      ]
-    },
-    4: {
-      title: "3rd Professional Session: Interview Preparation & Mock Interview",
-      details: [
-        "In-depth guidance on German vocational job interview standards",
-        "Preparation for common motivation, behavioral, and practical questions",
-        "Conduct realistic mock interview in German with actionable feedback",
-        "Professional workplace etiquette and etiquette with German recruiters"
-      ]
-    },
-    5: {
-      title: "4th Professional Session: Final Review, Contract & Visa Strategy",
-      details: [
-        "Review Ausbildung contract (Ausbildungsvertrag) & vocational school registration",
-        "Federal Employment Agency approval (ZAV / Vorabzustimmung) guidance",
-        "Visa application package preparation and embassy appointment checklist",
-        "Relocation, accommodation search, and successful onboarding in Germany"
-      ]
-    }
-  },
-  "Employment": {
-    1: {
-      title: "Profile Assessment & German Job Market Viability",
-      details: [
-        "Professional experience, skill gap, and qualification evaluation",
-        "Degree comparability verification (Anabin / ZAB Statement of Comparability)",
-        "Opportunity Card (Chancenkarte) point score calculation and eligibility",
-        "Target industries, salary benchmarks, and German job market mapping"
-      ]
-    },
-    2: {
-      title: "1st Professional Session: German-Standard CV & Cover Letter Architecture",
-      details: [
-        "Full restructuring of CV into German DIN 5008 / ATS-friendly format",
-        "Crafting high-converting cover letters (Anschreiben) tailored to role requirements",
-        "LinkedIn and Xing profile optimization for German recruiters and headhunters",
-        "Designing a targeted, high-yield job application strategy"
-      ]
-    },
-    3: {
-      title: "2nd Professional Session: Advanced Job Search & Application Strategy",
-      details: [
-        "Strategic navigation of German portals (StepStone, Indeed, LinkedIn, Xing)",
-        "Direct company applications and high-impact speculative outreach (Initiativbewerbung)",
-        "Tailoring technical dossiers and project portfolios for German employers",
-        "Networking strategies and working with specialized German recruitment agencies"
-      ]
-    },
-    4: {
-      title: "3rd Professional Session: German Interview Mastery & Mock Interview",
-      details: [
-        "Understanding German recruitment cycles (HR Screening, Technical Round, Management Interview)",
-        "Mastering behavioral questions (STAR technique) and Germany-specific workplace scenarios",
-        "Full-length simulated mock interview with real-time feedback",
-        "Salary negotiation tactics and German compensation structure (Gross/Net, benefits)"
-      ]
-    },
-    5: {
-      title: "4th Professional Session: Contract Review, Visa & Probation Strategy",
-      details: [
-        "Employment contract (Arbeitsvertrag) legal and terms review",
-        "Work visa / EU Blue Card application support and embassy dossier checklist",
-        "Probation period (Probezeit) success strategy and workplace integration",
-        "Long-term career progression and permanent residency (Niederlassungserlaubnis) roadmap"
-      ]
-    }
-  },
-  "Training & Language": {
-    1: {
-      title: "Language & Skills Assessment",
-      details: [
-        "CEFR German language level diagnostic (A1, A2, B1, B2, C1)",
-        "Identify learning goals, milestones, and target exam dates (Goethe, TELC, TestDaF)",
-        "Personalized study curriculum and daily practice schedule",
-        "Recommended learning materials, digital tools, and immersion techniques"
-      ]
-    },
-    2: {
-      title: "1st Training Session: Core Fundamentals & Grammar Mastery",
-      details: [
-        "Focused instruction on complex German grammar structures (Cases, Tenses, Sentence Order)",
-        "Vocabulary expansion strategies tailored to professional and academic needs",
-        "Interactive pronunciation, phonetics, and speaking drills",
-        "Homework assignment and practical writing exercises"
-      ]
-    },
-    3: {
-      title: "2nd Training Session: Professional & Academic Communication",
-      details: [
-        "Formal email, letter, and report writing in German",
-        "Workplace and classroom conversational fluency drills",
-        "Listening comprehension exercises with authentic German audio and media",
-        "Interactive roleplay (meetings, consultations, client interactions)"
-      ]
-    },
-    4: {
-      title: "3rd Training Session: Official Exam Preparation & Mock Test",
-      details: [
-        "Breakdown of target exam format (Reading, Listening, Writing, Speaking)",
-        "Timed module walkthrough and time-management strategies",
-        "Conducting a full simulated speaking exam with real-time scoring",
-        "Targeted analysis of common pitfalls and error correction"
-      ]
-    },
-    5: {
-      title: "4th Training Session: Final Review & Next Stage Transition",
-      details: [
-        "Final readiness evaluation and personalized test-day strategy",
-        "Review of high-yield exam tips and confidence building",
-        "Transition roadmap into Academic, Ausbildung, or Employment applications",
-        "Course completion review and ongoing language maintenance plan"
-      ]
-    }
-  }
-};
-
-// Aliases
-SESSION_LOGIC["Academic"] = SESSION_LOGIC["Student Visa"];
-SESSION_LOGIC["Opportunity Card"] = SESSION_LOGIC["Employment"];
-SESSION_LOGIC["Job Seeker"] = SESSION_LOGIC["Employment"];
-SESSION_LOGIC["Training"] = SESSION_LOGIC["Training & Language"];
-SESSION_LOGIC["Language"] = SESSION_LOGIC["Training & Language"];
+// Session titles/agendas come from the SharePoint "SessionTemplates" list (see lib/session-templates*).
+// Compatibility map built from the built-in defaults for views that render without the list.
+export const SESSION_LOGIC: Record<string, Record<number, { title: string; details: string[] }>> = (() => {
+  const map: Record<string, Record<number, { title: string; details: string[] }>> = {};
+  for (const t of DEFAULT_SESSION_TEMPLATES) (map[t.candidateType] ||= {})[t.sessionNumber] = { title: t.title, details: t.details };
+  const aliases: Record<string, string> = {
+    Academic: CT_STUDENT_VISA,
+    Ausbildung: CT_AUSBILDUNG_OC,
+    "Opportunity Card": CT_AUSBILDUNG_OC,
+    Employment: CT_AUSBILDUNG_OC,
+    "Job Seeker": CT_AUSBILDUNG_OC,
+  };
+  for (const [alias, target] of Object.entries(aliases)) map[alias] = map[target];
+  return map;
+})();
 
 export default function AssignExpertClient({
   packages,
   experts,
+  templates = DEFAULT_SESSION_TEMPLATES,
   initialCandidateId,
 }: {
   packages: AssignExpertPackageRow[];
   experts: ExpertOption[];
+  templates?: SessionTemplate[];
   initialCandidateId?: string;
 }) {
+  const candidateTypes = useMemo(() => Array.from(new Set(templates.map((t) => t.candidateType))), [templates]);
+  const sessionNumbersFor = (type: string) =>
+    Array.from(new Set(templates.filter((t) => t.candidateType === type).map((t) => t.sessionNumber))).sort((a, b) => a - b);
   const [activeTab, setActiveTab] = useState<"assign-expert" | "assign-session">("assign-session");
   const [query, setQuery] = useState("");
   const [expandedId, setExpandedId] = useState<string>("");
@@ -269,7 +99,7 @@ export default function AssignExpertClient({
 
   // Assign Session Form State
   const [formCandidatePkgId, setFormCandidatePkgId] = useState("");
-  const [formCategory, setFormCategory] = useState<string>("Student Visa");
+  const [formCategory, setFormCategory] = useState<string>(CT_STUDENT_VISA);
   const [formSessionNo, setFormSessionNo] = useState<number>(0);
   const [formSessionTitle, setFormSessionTitle] = useState("");
   const [formSessionDetailsOverride, setFormSessionDetailsOverride] = useState("");
@@ -277,6 +107,13 @@ export default function AssignExpertClient({
   const [formDate, setFormDate] = useState("");
   const [formNotes, setFormNotes] = useState("");
   const [formFile, setFormFile] = useState<File | null>(null);
+  const [userTz, setUserTz] = useState<string>(BOOKING_TZ);
+
+  useEffect(() => {
+    setUserTz(detectBrowserTimeZone());
+  }, []);
+
+  const tzInfo = useMemo(() => getTimeZoneInfo(userTz), [userTz]);
 
   // We need the sessions for the selected candidate package to get the exact sessionId
   const selectedCandidateSessions = sessionsByPackage[formCandidatePkgId] || [];
@@ -307,14 +144,9 @@ export default function AssignExpertClient({
   }
 
   function detectCategoryForPackage(pkg?: AssignExpertPackageRow): string {
-    if (!pkg) return "Student Visa";
-    const cat = (pkg.workflowCategory || "").toLowerCase();
-    const name = (pkg.packageName || "").toLowerCase();
-
-    if (cat.includes("ausbildung") || name.includes("ausbildung")) return "Ausbildung";
-    if (cat.includes("opportunity") || cat.includes("card") || name.includes("opportunity") || name.includes("card") || name.includes("job") || name.includes("employ")) return "Employment";
-    if (cat.includes("training") || cat.includes("language") || name.includes("training") || name.includes("language") || name.includes("german")) return "Training & Language";
-    return "Student Visa";
+    const raw = `${pkg?.workflowCategory || ""} ${pkg?.packageName || ""}`;
+    const norm = normalizeCandidateType(raw.trim());
+    return candidateTypes.includes(norm) ? norm : candidateTypes[0] || CT_STUDENT_VISA;
   }
 
   function handleLoadSessionsForForm(pkgId: string) {
@@ -341,24 +173,16 @@ export default function AssignExpertClient({
     }
   }, [initialCandidateId]);
 
+  // Header and agenda always come from the SessionTemplates list for the chosen type + session number.
   function applySessionLogic(category: string, sessionNo: number) {
     if (sessionNo === 0) {
       setFormSessionTitle("");
       setFormSessionDetailsOverride("");
       return;
     }
-
-    const sessionObj = selectedCandidateSessions.find(s => s.sessionNumber === sessionNo);
-    const logic = SESSION_LOGIC[category]?.[sessionNo] || SESSION_LOGIC["Student Visa"][sessionNo];
-
-    if (logic) {
-      setFormSessionTitle(logic.title);
-      const bulletPoints = logic.details.map((d: string) => `• ${d}`).join("\n");
-      setFormSessionDetailsOverride(sessionObj?.sessionDetailsOverride || bulletPoints);
-    } else {
-      setFormSessionTitle(`Session ${sessionNo}`);
-      setFormSessionDetailsOverride(sessionObj?.sessionDetailsOverride || "");
-    }
+    const tpl = findSessionTemplate(templates, category, sessionNo);
+    setFormSessionTitle(tpl?.title || `Session ${sessionNo}`);
+    setFormSessionDetailsOverride(tpl ? detailsToText(tpl.details) : "");
   }
 
   function handleCategoryChange(newCategory: string) {
@@ -567,18 +391,18 @@ export default function AssignExpertClient({
 
               {/* Service Track / Category */}
               <div className="space-y-2">
-                <label className="text-sm font-semibold text-foreground">Service Track / Pathway Category</label>
+                <label className="text-sm font-semibold text-foreground">Candidate Type</label>
                 <select
                   required
                   value={formCategory}
                   onChange={(e) => handleCategoryChange(e.target.value)}
                   className="w-full rounded-xl border border-input bg-background px-3 py-2 text-sm focus:ring-2 focus:ring-primary/20 outline-none font-medium"
                 >
-                  {SESSION_CATEGORIES.map(c => (
-                    <option key={c.id} value={c.id}>{c.label}</option>
+                  {candidateTypes.map((c) => (
+                    <option key={c} value={c}>{c}</option>
                   ))}
                 </select>
-                <p className="text-[11px] text-muted-foreground">Adjust category to auto-switch between Academic, Ausbildung, Employment, or Training curricula.</p>
+                <p className="text-[11px] text-muted-foreground">Session header and agenda load from the SharePoint “SessionTemplates” list.</p>
               </div>
 
               {/* Session Number */}
@@ -591,12 +415,13 @@ export default function AssignExpertClient({
                   onChange={(e) => handleSessionNoChange(Number(e.target.value))}
                   className="w-full rounded-xl border border-input bg-background px-3 py-2 text-sm focus:ring-2 focus:ring-primary/20 outline-none disabled:opacity-50 font-medium"
                 >
-                  <option value={0}>Select Session (1 to 5)...</option>
-                  {[1, 2, 3, 4, 5].map(num => {
+                  <option value={0}>Select Session...</option>
+                  {sessionNumbersFor(formCategory).map(num => {
                     const existing = selectedCandidateSessions.find(s => s.sessionNumber === num);
+                    const tpl = findSessionTemplate(templates, formCategory, num);
                     return (
                       <option key={num} value={num}>
-                        Session {num} {existing && existing.status === "scheduled" ? "✓ (Scheduled)" : ""}
+                        Session {num}{tpl ? ` — ${tpl.title}` : ""} {existing && existing.status === "scheduled" ? "✓ (Scheduled)" : ""}
                       </option>
                     );
                   })}
@@ -651,7 +476,9 @@ export default function AssignExpertClient({
 
               {/* Scheduled Date and Time */}
               <div className="space-y-2">
-                <label className="text-sm font-semibold text-foreground">Start Date and Time</label>
+                <label className="text-sm font-semibold text-foreground">
+                  Start Date and Time <span className="text-xs font-normal text-muted-foreground">({tzInfo.friendly} · {tzInfo.shortLabel})</span>
+                </label>
                 <input 
                   type="datetime-local"
                   required
@@ -661,19 +488,11 @@ export default function AssignExpertClient({
                 />
                 {formDate && !Number.isNaN(new Date(formDate).getTime()) ? (
                   <p className="text-xs text-primary font-medium">
-                    End Date &amp; Time (1 hour fixed):{" "}
-                    {new Date(new Date(formDate).getTime() + 60 * 60 * 1000).toLocaleString("en-GB", {
-                      day: "2-digit",
-                      month: "short",
-                      year: "numeric",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}{" "}
-                    • MS Teams meeting link will be generated automatically.
+                    {formatDualIsoDateTime(new Date(formDate).toISOString(), 60).combined} (1 hour fixed) • MS Teams meeting link will be generated automatically.
                   </p>
                 ) : (
                   <p className="text-xs text-muted-foreground">
-                    Duration is fixed at 1 hour. MS Teams meeting link will be included in the email.
+                    Picked in your local timezone ({tzInfo.friendly}). Both Bangladesh Time and German Time will be included in the email.
                   </p>
                 )}
               </div>

@@ -1,17 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import type { CartItem, SessionUser, CoinWallet } from "@/types";
-import { createDirectOrderAction, getNextOrderNumberAction, checkCustomerEmailAction, validateGiftCardForCheckoutAction } from "../actions";
-import { Gift, X } from "lucide-react";
+import { createDirectOrderAction, getNextOrderNumberAction, checkCustomerEmailAction, validateGiftCardForCheckoutAction, validatePromoCodeForCheckoutAction } from "../actions";
+import { Gift, X, Sparkles } from "lucide-react";
 import { fetchWalletsForCurrentUser } from "@/app/(shared)/wallets/actions";
 import { 
   ArrowLeft, CreditCard, ShieldCheck, Truck, 
   CheckCircle2, Loader2, AlertCircle, ShoppingBag, 
   Tag as TagIcon, ChevronRight, Copy, Check, Building2,
-  Smartphone, Calendar, Info, Clock, Mail, Landmark, Globe
+  Smartphone, Calendar, Info, Clock, Mail, Landmark, Globe, Eye, EyeOff
 } from "lucide-react";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
@@ -32,6 +32,55 @@ export default function CheckoutPage() {
   const [giftCardError, setGiftCardError] = useState<string | null>(null);
   const [appliedGiftCard, setAppliedGiftCard] = useState<{ cardNumber: string; pin: string; balance: number } | null>(null);
 
+  // Promo / Referral Code state
+  const [promoCodeInput, setPromoCodeInput] = useState("");
+  const [promoChecking, setPromoChecking] = useState(false);
+  const [promoError, setPromoError] = useState<string | null>(null);
+  const [appliedPromo, setAppliedPromo] = useState<{
+    code: string;
+    promoterName: string;
+    buyerDiscountEur: number;
+    promoterCommissionEur: number;
+    promoterCommissionBdt: number;
+  } | null>(null);
+
+  async function handleApplyPromoCode(codeOverride?: string) {
+    const codeToTest = (codeOverride ?? promoCodeInput).trim().toUpperCase();
+    if (!codeToTest) return;
+    setPromoError(null);
+    setPromoChecking(true);
+    try {
+      const subtotalEur = cart.reduce(
+        (s, i) => s + (i.product.retailPriceEur || i.effectivePrice || 0) * i.quantity,
+        0
+      );
+      const res = await validatePromoCodeForCheckoutAction(
+        codeToTest,
+        subtotalEur || 500,
+        cart[0]?.product.id
+      );
+      if (res.valid) {
+        setAppliedPromo({
+          code: res.code,
+          promoterName: res.promoterName,
+          buyerDiscountEur: res.buyerDiscountEur,
+          promoterCommissionEur: res.promoterCommissionEur,
+          promoterCommissionBdt: res.promoterCommissionBdt,
+        });
+        setPromoCodeInput(res.code);
+        if (typeof window !== "undefined") {
+          localStorage.setItem("sccg_referral_code", res.code);
+        }
+      } else {
+        setPromoError(res.error || "Invalid promo or referral code.");
+      }
+    } catch {
+      setPromoError("Could not validate promo code.");
+    } finally {
+      setPromoChecking(false);
+    }
+  }
+
   async function handleApplyGiftCard() {
     setGiftCardError(null);
     setGiftCardChecking(true);
@@ -49,6 +98,8 @@ export default function CheckoutPage() {
   const [loading, setLoading] = useState(false);
   const [paymentStep, setPaymentStep] = useState<"idle" | "processing" | "verifying" | "success">("idle");
   const [error, setError] = useState<string | null>(null);
+  // Kept across retries of the same checkout so the server can detect an already-created order.
+  const checkoutRequestId = useRef<string | null>(null);
 
   // Form state
   const [customerName, setCustomerName] = useState("");
@@ -72,6 +123,8 @@ export default function CheckoutPage() {
   // Login & Register state for guest users
   const [authMode, setAuthMode] = useState<"register" | "login">("register");
   const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [authSubmitting, setAuthSubmitting] = useState(false);
@@ -92,9 +145,8 @@ export default function CheckoutPage() {
     try {
       const res = await checkCustomerEmailAction(trimmed);
       setExistingAccountInfo(res);
-      if (!res.exists) {
-        setAllowExistingAccount(false);
-      }
+      // A returning email never blocks checkout: the order is linked to the existing profile.
+      setAllowExistingAccount(res.exists);
     } catch (e) {
       console.warn("Failed checking email:", e);
     } finally {
@@ -260,6 +312,21 @@ export default function CheckoutPage() {
     };
   }, []);
 
+  // Auto-detect ?ref=CODE or stored referral code
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const refParam = params.get("ref") || params.get("promo") || params.get("code") || localStorage.getItem("sccg_referral_code");
+    if (refParam && !appliedPromo) {
+      const cleanRef = refParam.trim().toUpperCase();
+      setPromoCodeInput(cleanRef);
+      localStorage.setItem("sccg_referral_code", cleanRef);
+      if (cart.length > 0) {
+        handleApplyPromoCode(cleanRef);
+      }
+    }
+  }, [cart.length]);
+
   function handleRemoveItem(productId: string) {
     const updated = cart.filter((i) => i.product.id !== productId);
     setCart(updated);
@@ -384,8 +451,13 @@ export default function CheckoutPage() {
   const perInstallmentBdt = milestoneAmountsBdt[0] || (installmentCount > 0 ? Math.round(remainingBdt / installmentCount) : 0);
 
   // Dynamic payable now according to selected plan
-  const giftCardDiscountEur = appliedGiftCard ? Math.min(appliedGiftCard.balance, cartTotalEur) : 0;
-  const payableNowEur = Math.max(0, (paymentPlan === "full" ? cartTotalEur : downPaymentEur) - giftCardDiscountEur);
+  const promoDiscountEur = appliedPromo ? Math.min(appliedPromo.buyerDiscountEur, cartTotalEur) : 0;
+  const afterPromoTotalEur = Math.max(0, cartTotalEur - promoDiscountEur);
+  const giftCardDiscountEur = appliedGiftCard ? Math.min(appliedGiftCard.balance, afterPromoTotalEur) : 0;
+  const payableNowEur = Math.max(
+    0,
+    (paymentPlan === "full" ? afterPromoTotalEur : Math.max(0, downPaymentEur - promoDiscountEur)) - giftCardDiscountEur
+  );
   const payableNowBdt = Math.round(payableNowEur * effectiveBdtRate);
 
   // If installment is not supported for cart products, revert plan to full
@@ -409,20 +481,28 @@ export default function CheckoutPage() {
       return;
     }
 
-    // Check for existing account if not logged in and not acknowledged
+    // Returning customers continue as guests (order links to their profile); new customers must register.
+    let continueWithExisting = false;
     if (!user) {
       try {
         const emailCheck = await checkCustomerEmailAction(customerEmail.trim());
         setExistingAccountInfo(emailCheck);
-        if (emailCheck.exists && !allowExistingAccount) {
-          setError(
-            `An SCCG account is already registered for ${customerEmail}. Please switch to 'Existing User Login' to sign in with your password, or tick 'Continue order with this existing profile' to proceed.`
-          );
+        continueWithExisting = emailCheck.exists;
+      } catch (checkErr) {
+        console.warn("Could not verify email before submit:", checkErr);
+      }
+
+      if (!continueWithExisting) {
+        if (newPassword.length < 6) {
+          setError("Please create a password of at least 6 characters to register your SCCG account.");
           document.getElementById("customer-info-section")?.scrollIntoView({ behavior: "smooth" });
           return;
         }
-      } catch (checkErr) {
-        console.warn("Could not verify email before submit:", checkErr);
+        if (newPassword !== confirmPassword) {
+          setError("The two passwords do not match. Please re-enter them.");
+          document.getElementById("customer-info-section")?.scrollIntoView({ behavior: "smooth" });
+          return;
+        }
       }
     }
 
@@ -443,7 +523,11 @@ export default function CheckoutPage() {
       }));
 
       const effectiveMethod = paymentTiming === "later" ? "pay-later" : paymentMethod;
+      if (!checkoutRequestId.current) {
+        checkoutRequestId.current = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      }
       const result = await createDirectOrderAction({
+        requestId: checkoutRequestId.current,
         items,
         customerName: customerName.trim(),
         customerEmail: customerEmail.trim(),
@@ -461,16 +545,35 @@ export default function CheckoutPage() {
         depositPercent,
         installmentCount,
         liveRate: effectiveBdtRate,
-        clientPassword: newPassword.trim() || undefined,
-        allowExistingAccount,
+        clientPassword: continueWithExisting ? undefined : newPassword.trim() || undefined,
+        allowExistingAccount: continueWithExisting || allowExistingAccount,
         giftCardCode: appliedGiftCard?.cardNumber,
         giftCardPin: appliedGiftCard?.pin,
+        promoCode: appliedPromo?.code,
         notes: `Marketplace Booking | Country: ${country.trim()} | Contact: ${customerPhone || "N/A"}${paymentTiming === "later" ? " | Payment Option: Pay Later (Client will be contacted by representative)" : " | Payment Option: Pay Now"}`,
       });
 
       if (result.success) {
         setPaymentStep("success");
+        checkoutRequestId.current = null;
         localStorage.removeItem("marketplace_cart");
+        try {
+          sessionStorage.setItem("sccg_first_session_prefill", JSON.stringify({
+            fullName: customerName.trim(),
+            email: customerEmail.trim(),
+            phone: customerPhone.trim(),
+            residence: country.trim(),
+            reason: `First consultation for ${cart.map((c) => c.product.name).join(", ")} (Order ${result.orderNumber})`.slice(0, 300),
+          }));
+        } catch { /* storage may be unavailable */ }
+
+        // A newly registered customer is signed in right away with the password they just chose.
+        if (result.isNewClient && newPassword.length >= 6) {
+          try {
+            const { loginAction } = await import("@/lib/actions");
+            await loginAction(customerEmail.trim(), newPassword);
+          } catch { /* the confirmation email still explains how to sign in */ }
+        }
         setTimeout(() => {
           router.push(
             `/marketplace/success?orderId=${result.orderId}&orderNumber=${result.orderNumber}&verification=pending&method=${effectiveMethod}&plan=${paymentPlan}&timing=${paymentTiming}`
@@ -478,7 +581,10 @@ export default function CheckoutPage() {
         }, 900);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Payment submission failed. Please try again.");
+      const connectionDropped = err instanceof TypeError || (err instanceof Error && /load failed|failed to fetch|networkerror/i.test(err.message));
+      setError(connectionDropped
+        ? "The connection was interrupted before we received a confirmation. Please submit again; if your earlier request was received, it will not be duplicated."
+        : err instanceof Error ? err.message : "Payment submission failed. Please try again.");
       setPaymentStep("idle");
     } finally {
       setLoading(false);
@@ -555,7 +661,7 @@ export default function CheckoutPage() {
                         authMode === "register" ? "bg-[#0F4C81] text-white" : "bg-white text-slate-600 hover:bg-slate-100"
                       )}
                     >
-                      New Guest
+                      New Customer — Register
                     </button>
                     <button
                       type="button"
@@ -655,43 +761,31 @@ export default function CheckoutPage() {
                         )}
                         required
                       />
-                      {/* Duplicate email alert banner */}
+                      {/* Returning customer: never blocked, can sign in or just continue */}
                       {existingAccountInfo?.exists && (
-                        <div className="p-3 mt-1.5 rounded-xl bg-amber-50 border border-amber-300 text-xs space-y-2 animate-in fade-in duration-200">
-                          <div className="flex items-center gap-2 text-amber-900 font-bold">
-                            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                            <span>Registered Account Found for {customerEmail}</span>
+                        <div className="p-3 mt-1.5 rounded-xl bg-blue-50 border border-blue-200 text-xs space-y-2 animate-in fade-in duration-200">
+                          <div className="flex items-center gap-2 text-[#0F4C81] font-bold">
+                            <CheckCircle2 className="w-4 h-4 shrink-0" />
+                            <span>Welcome back{existingAccountInfo.name ? `, ${existingAccountInfo.name}` : ""}!</span>
                           </div>
-                          <p className="text-amber-800 text-[11px] leading-relaxed">
-                            An SCCG account is already registered with this email ({existingAccountInfo.name ? `${existingAccountInfo.name}` : "Client Profile"}). Sign in to view member benefits, or check the box below to link this purchase to your profile.
+                          <p className="text-slate-700 text-[11px] leading-relaxed">
+                            You already have an SCCG account. <strong>No login is needed</strong> — just continue and we will link this order to your account and email you the details.
                           </p>
-                          <div className="flex flex-wrap items-center gap-3 pt-1">
-                            <Button
-                              type="button"
-                              size="sm"
-                              onClick={() => {
-                                setAuthMode("login");
-                                setLoginEmail(customerEmail);
-                              }}
-                              className="bg-[#0F4C81] text-white font-bold text-xs h-7 rounded-lg px-3"
-                            >
-                              Sign In With Password
-                            </Button>
-                            <label className="flex items-center gap-1.5 text-[11px] text-slate-700 font-medium cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={allowExistingAccount}
-                                onChange={(e) => setAllowExistingAccount(e.target.checked)}
-                                className="rounded text-[#0F4C81] focus:ring-[#0F4C81]"
-                              />
-                              <span>Continue order with this existing profile</span>
-                            </label>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAuthMode("login");
+                              setLoginEmail(customerEmail);
+                            }}
+                            className="text-[11px] font-bold text-[#0F4C81] hover:underline"
+                          >
+                            Prefer to sign in for member benefits? Sign in
+                          </button>
                         </div>
                       )}
                       {customerEmail.includes("@") && existingAccountInfo && !existingAccountInfo.exists && (
                         <p className="text-[11px] text-emerald-600 font-medium flex items-center gap-1 mt-1">
-                          <Check className="w-3.5 h-3.5" /> New client: An account will be automatically set up for you.
+                          <Check className="w-3.5 h-3.5" /> New customer: your SCCG account is created together with this order.
                         </p>
                       )}
                     </div>
@@ -785,23 +879,54 @@ export default function CheckoutPage() {
                     </div>
                   </div>
 
-                  {!user && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-bold text-slate-700 flex justify-between">
-                          <span>Set Portal Password</span>
-                          <span className="text-[10px] text-slate-500 font-normal">Optional</span>
-                        </label>
-                        <Input 
-                          type="password" 
-                          placeholder="Min. 6 characters" 
-                          value={newPassword}
-                          onChange={(e) => setNewPassword(e.target.value)}
-                          className="rounded-xl bg-white"
-                        />
+                  {!user && !existingAccountInfo?.exists && (
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                      <div>
+                        <p className="text-xs font-extrabold text-slate-800">Create your SCCG account</p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Registered together with this order. You will be signed in automatically and can track your package and sessions.
+                        </p>
                       </div>
-                      <div className="flex items-center text-[11px] text-slate-500 pt-5">
-                        Creating a password will automatically link this purchase to your student dashboard.
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-bold text-slate-700">
+                            Create Password <span className="text-rose-500">*</span>
+                          </label>
+                          <div className="relative">
+                            <Input
+                              type={showPassword ? "text" : "password"}
+                              placeholder="Min. 6 characters"
+                              value={newPassword}
+                              onChange={(e) => setNewPassword(e.target.value)}
+                              autoComplete="new-password"
+                              className="rounded-xl bg-white pr-10"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowPassword((v) => !v)}
+                              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                              aria-label={showPassword ? "Hide password" : "Show password"}
+                            >
+                              {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-bold text-slate-700">
+                            Confirm Password <span className="text-rose-500">*</span>
+                          </label>
+                          <Input
+                            type={showPassword ? "text" : "password"}
+                            placeholder="Repeat password"
+                            value={confirmPassword}
+                            onChange={(e) => setConfirmPassword(e.target.value)}
+                            autoComplete="new-password"
+                            className="rounded-xl bg-white"
+                          />
+                          {confirmPassword && newPassword !== confirmPassword && (
+                            <p className="text-[11px] text-rose-600 font-medium">Passwords do not match</p>
+                          )}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -1607,6 +1732,57 @@ export default function CheckoutPage() {
                   <Badge variant="outline" className="text-[10px] font-bold uppercase bg-slate-50">
                     {paymentPlan === "full" ? "Full Payment" : `Installment Plan (${installmentCount}x)`}
                   </Badge>
+                </div>
+
+                {/* Promoter / Referral Code */}
+                <div className="mt-3 p-3 rounded-2xl border border-indigo-200 bg-indigo-50/60 space-y-2">
+                  <p className="text-[11px] font-black text-indigo-900 uppercase tracking-wider flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-indigo-600" /> Promoter / Referral Code
+                  </p>
+                  {appliedPromo ? (
+                    <div className="flex items-center justify-between gap-2 bg-white p-2 rounded-xl border border-indigo-200">
+                      <div>
+                        <p className="font-mono text-xs font-black text-indigo-700">{appliedPromo.code}</p>
+                        <p className="text-[10px] text-slate-600">
+                          Promoter: <strong>{appliedPromo.promoterName}</strong>
+                          {promoDiscountEur > 0 ? ` · Discount: -€${promoDiscountEur.toLocaleString()}` : " · Commission linked"}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAppliedPromo(null);
+                          setPromoCodeInput("");
+                          localStorage.removeItem("sccg_referral_code");
+                        }}
+                        className="text-slate-500 hover:text-rose-600"
+                        title="Remove promo code"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex gap-2">
+                        <Input
+                          value={promoCodeInput}
+                          onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
+                          placeholder="e.g. SCCG-VIP10 or PROMO..."
+                          className="h-8 text-xs bg-white font-mono uppercase"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={promoChecking || !promoCodeInput.trim()}
+                          onClick={() => handleApplyPromoCode()}
+                          className="h-8 px-3 text-xs bg-indigo-600 hover:bg-indigo-700 text-white shrink-0"
+                        >
+                          {promoChecking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Apply Code"}
+                        </Button>
+                      </div>
+                      {promoError && <p className="text-[10px] text-rose-600 font-semibold">{promoError}</p>}
+                    </>
+                  )}
                 </div>
 
                 {/* Gift Card */}

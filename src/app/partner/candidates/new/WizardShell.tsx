@@ -3,13 +3,13 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { CheckCircle2 } from "lucide-react";
-import type { WorkflowCategory, PartnerMargin, Product } from "@/types";
+import type { WorkflowCategory, PartnerMargin, Product, PaymentMethod } from "@/types";
 import type { FinancialSplitResult } from "@/lib/engine/financial-split";
 import type { PartnerPaymentData } from "@/app/partner/settings/actions";
 import { Step2PersonalInfo } from "./steps/Step2PersonalInfo";
 import { Step3ServicePackage } from "./steps/Step3ServicePackage";
 import { Step4FinancialSplit } from "./steps/Step4FinancialSplit";
-import { Step5Payment } from "./steps/Step5Payment";
+import { Step5Payment, type PaymentPlanType } from "./steps/Step5Payment";
 import { Step6ReviewSubmit } from "./steps/Step6ReviewSubmit";
 import { Step7Documents } from "./steps/Step7Documents";
 
@@ -41,17 +41,21 @@ export interface WizardState {
     workflowCategory: WorkflowCategory;
   };
   selectedServices: SelectedService[];
-  financialSplit?: FinancialSplitResult;
+  discountType?: "percent" | "fixed";
+  discountValue?: number;
+  financialSplit?: FinancialSplitResult | null;
   paymentOption: "pay-now" | "pay-later";
-  paymentMethod?: string;
+  paymentMethod?: PaymentMethod | string;
   paymentReference?: string;
+  paymentPlan?: PaymentPlanType;
+  paidAmount?: number;
+  paymentNote?: string;
   paymentDate?: string;
   uploadedDocuments: Array<{ documentType: string; fileUrl: string; fileName: string }>;
   selectedPartnerId?: string;
   submissionResult?: { candidateId: string; submissionId?: string };
 }
 
-// 6-step flow for new candidates, 5-step flow for existing (skip personal info)
 const STEP_LABELS_NEW = [
   "Personal Info",
   "Services",
@@ -97,7 +101,7 @@ interface WizardShellProps {
   /** Partner's payment details (bKash, Nagad, bank) to show in payment step */
   partnerPaymentInfo?: PartnerPaymentData;
   /** If provided (admin mode), allows staff to select a partner */
-  availablePartners?: Array<{ id: string; companyName: string }>;
+  availablePartners?: Array<{ id: string; companyName: string; marginPercentage?: PartnerMargin }>;
 }
 
 export function WizardShell({
@@ -114,7 +118,6 @@ export function WizardShell({
   availablePartners,
 }: WizardShellProps) {
   const candidatesPath = routeBase || (adminMode ? "/admin/candidates" : "/partner/candidates");
-  const newCandidatePath = `${candidatesPath}/new`;
   const router = useRouter();
 
   const initialState: WizardState = {
@@ -146,7 +149,15 @@ export function WizardShell({
           workflowCategory: "Training & Language",
         },
     selectedServices: [],
-    paymentOption: "pay-later",
+    discountType: "percent",
+    discountValue: 0,
+    financialSplit: null,
+    paymentOption: "pay-now",
+    paymentMethod: "Bank Transfer",
+    paymentReference: "",
+    paymentPlan: "deposit",
+    paidAmount: undefined,
+    paymentNote: "",
     uploadedDocuments: [],
     selectedPartnerId: partnerId,
   };
@@ -156,26 +167,39 @@ export function WizardShell({
 
   useEffect(() => {
     setMounted(true);
-    const saved = sessionStorage.getItem(`sccg_wizard_${existingCandidate?.id || 'new'}`);
+    const saved = sessionStorage.getItem(`sccg_wizard_${existingCandidate?.id || "new"}`);
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object') {
-          setState((prev) => ({ ...prev, ...parsed, step: parsed.step || prev.step }));
+        if (parsed && typeof parsed === "object") {
+          setState((prev) => ({
+            ...prev,
+            ...parsed,
+            step: parsed.step || prev.step,
+            discountType: parsed.discountType || prev.discountType || "percent",
+            discountValue: parsed.discountValue ?? prev.discountValue ?? 0,
+            paymentOption: parsed.paymentOption || prev.paymentOption || "pay-now",
+            paymentMethod: parsed.paymentMethod || prev.paymentMethod || "Bank Transfer",
+            paymentPlan: parsed.paymentPlan || prev.paymentPlan || "deposit",
+          }));
         }
-      } catch (e) {}
+      } catch {}
     }
   }, [existingCandidate?.id]);
 
   useEffect(() => {
     if (mounted) {
-      sessionStorage.setItem(`sccg_wizard_${existingCandidate?.id || 'new'}`, JSON.stringify(state));
+      sessionStorage.setItem(`sccg_wizard_${existingCandidate?.id || "new"}`, JSON.stringify(state));
     }
   }, [state, mounted, existingCandidate?.id]);
 
+  function patchState(partial: Partial<WizardState>) {
+    setState((prev) => ({ ...prev, ...partial }));
+  }
+
   function onNext(partial: Partial<WizardState> & { targetStep?: number }) {
     setState((prev) => {
-      const nextStep = partial.targetStep ?? (prev.step + 1);
+      const nextStep = partial.targetStep ?? prev.step + 1;
       let personalInfo = prev.personalInfo;
       if (partial.personalInfo) {
         personalInfo = { ...prev.personalInfo, ...partial.personalInfo };
@@ -191,7 +215,7 @@ export function WizardShell({
   const currentStep = state.step;
   const isExisting = !!existingCandidate;
   const STEP_LABELS = isExisting ? STEP_LABELS_EXISTING : STEP_LABELS_NEW;
-  // For existing candidates, steps 2-6 internally but displayed as 1-5
+  // For existing candidates, steps 2-6 internally but displayed as 1-4
   const displayStep = isExisting ? currentStep - 1 : currentStep;
   const totalSteps = STEP_LABELS.length;
 
@@ -239,14 +263,14 @@ export function WizardShell({
           <div className="relative h-1 bg-muted rounded-full overflow-hidden mt-1">
             <div
               className="absolute inset-y-0 left-0 bg-primary rounded-full transition-all duration-300"
-              style={{ width: `${((displayStep - 1) / (totalSteps - 1)) * 100}%` }}
+              style={{ width: `${((displayStep - 1) / Math.max(1, totalSteps - 1)) * 100}%` }}
             />
           </div>
         </div>
       )}
 
       {/* Step content */}
-      <div className="bg-card rounded-2xl border p-6">
+      <div className="bg-card rounded-2xl border p-6 shadow-xs">
         {currentStep === 1 && (
           <Step2PersonalInfo
             initialData={state.personalInfo}
@@ -261,10 +285,13 @@ export function WizardShell({
             workflowCategory={state.personalInfo.workflowCategory}
             selectedServices={state.selectedServices}
             products={products}
-            onNext={(selectedServices, category) =>
+            discountType={state.discountType}
+            discountValue={state.discountValue}
+            onNext={(selectedServices, category, discount) =>
               onNext({
                 selectedServices,
                 personalInfo: { ...state.personalInfo, workflowCategory: category },
+                ...(discount ? { discountType: discount.discountType, discountValue: discount.discountValue } : {}),
               })
             }
             onBack={() => {
@@ -282,22 +309,40 @@ export function WizardShell({
           <Step4FinancialSplit
             selectedServices={state.selectedServices}
             partnerMargin={partnerMargin}
+            availablePartners={availablePartners}
+            initialPartnerId={state.selectedPartnerId || partnerId}
+            discountType={state.discountType}
+            discountValue={state.discountValue}
+            onCalculated={(split) => patchState({ financialSplit: split })}
+            onNext={(splitRes, selectedPartnerId, discount) =>
+              onNext({
+                financialSplit: splitRes,
+                selectedPartnerId,
+                ...(discount ? { discountType: discount.discountType, discountValue: discount.discountValue } : {}),
+              })
+            }
+            onBack={onBack}
             secondaryCurrency={secondaryCurrency}
             exchangeRate={exchangeRate}
-            availablePartners={availablePartners}
-            initialPartnerId={state.selectedPartnerId}
-            onNext={(splitRes, selectedPartnerId) => onNext({ financialSplit: splitRes, selectedPartnerId })}
-            onBack={onBack}
           />
         )}
         {currentStep === 4 && (
           <Step5Payment
             depositAmount={state.financialSplit?.depositAmount ?? 0}
-            onNext={(paymentData) => onNext(paymentData)}
+            totalServiceFee={state.financialSplit?.totalServiceFee ?? 0}
+            financialSplit={state.financialSplit}
+            paymentMethod={state.paymentMethod || "Bank Transfer"}
+            paymentReference={state.paymentReference || ""}
+            paymentOption={state.paymentOption}
+            paymentPlan={state.paymentPlan || "deposit"}
+            paidAmount={state.paidAmount}
+            paymentNote={state.paymentNote || ""}
+            onChange={(patch) => patchState(patch)}
+            onNext={() => onNext({})}
             onBack={onBack}
+            partnerPaymentInfo={partnerPaymentInfo}
             secondaryCurrency={secondaryCurrency}
             exchangeRate={exchangeRate}
-            partnerPaymentInfo={partnerPaymentInfo}
           />
         )}
         {currentStep === 5 && (
@@ -306,8 +351,7 @@ export function WizardShell({
             partnerMargin={partnerMargin}
             partnerId={partnerId}
             onDone={(result) => {
-              sessionStorage.removeItem(`sccg_wizard_${existingCandidate?.id || 'new'}`);
-              // Existing candidates skip documents → go straight to success (step 7)
+              sessionStorage.removeItem(`sccg_wizard_${existingCandidate?.id || "new"}`);
               const nextStep = isExisting ? 7 : 6;
               setState((prev) => ({ ...prev, submissionResult: result, step: nextStep }));
             }}

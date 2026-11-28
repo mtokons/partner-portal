@@ -6,6 +6,8 @@ import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import { TelegramClient, Api, sessions } from "teleproto";
 import { CustomFile } from "teleproto/client/uploads";
+import * as utils from "teleproto/Utils";
+import bigInt from "big-integer";
 
 const { StringSession } = sessions;
 
@@ -442,16 +444,37 @@ export async function startTransferJob(options: {
 
     try {
       if (transferMode === "user_mtproto") {
-        addLog("Connecting to Telegram MTProto Data Centers via Teleproto...");
+        addLog("Connecting to Telegram MTProto Data Centers via Teleproto (High-Capacity 2GB mode)...");
         mtClient = new TelegramClient(
           new StringSession(options.sessionString!),
           options.apiId!,
           options.apiHash!,
-          { connectionRetries: 5 }
+          {
+            connectionRetries: 10,
+            timeout: 180, // 3 minutes timeout for long-running RPCs
+            autoReconnect: true,
+            downloadPool: {
+              requestDeadlineMs: 180000, // 3 minutes per part deadline (prevents timeout on 512KB chunks for large 1.9GB files)
+              requestRetries: 10,
+              upload: {
+                startSessions: 2,
+                maxSessions: 4,
+                slowRequestMs: 45000,
+              },
+            } as any,
+          }
         );
         await mtClient.connect();
         const me = await mtClient.getMe();
         addLog(`✓ [MTProto] Connected as Telegram User: @${me.username || me.firstName || me.id}`);
+
+        // Warm up entity cache with dialogs so channel/group peer access hashes are readily available
+        try {
+          addLog("[MTProto] Priming Telegram entity cache with recent dialogs & channels...");
+          await mtClient.getDialogs({ limit: 100 });
+        } catch (dialogErr: any) {
+          console.warn("[MTProto] Could not preload dialogs:", dialogErr?.message);
+        }
       } else {
         addLog("Verifying Telegram Bot credentials...");
         const getMeRes = await fetch(`https://api.telegram.org/bot${options.botToken}/getMe`);
@@ -556,33 +579,102 @@ export async function startTransferJob(options: {
 
           // MODE A: Direct Telegram MTProto Client API (GramJS / Teleproto) - UP TO 2 GB PER FILE (DISK CHUNKED)
           if (transferMode === "user_mtproto" && mtClient) {
-            addLog(`⚡ [MTProto] Streaming file directly to Telegram DC from disk: ${file.name}...`);
+            addLog(`⚡ [MTProto] Streaming file directly to Telegram DC from disk: ${file.name} (${fileSizeMb} MB)...`);
             
             const customFile = new CustomFile(file.name, file.size, tempFilePath);
 
-            // Upload file to Telegram MTProto storage engine via disk chunking
-            const progressCallback = (progress: number) => {};
+            // Detailed progress tracking for large files (>200MB up to 1.9GB)
+            let lastReportedPercent = -1;
+            const progressCallback = (progress: number) => {
+              const currentPercent = Math.floor(progress * 100);
+              if (currentPercent >= lastReportedPercent + 10 || (currentPercent > 0 && lastReportedPercent === -1)) {
+                lastReportedPercent = currentPercent;
+                addLog(`⏳ [MTProto] Uploading ${file.name}: ${currentPercent}% (${((file.size * progress) / (1024 * 1024)).toFixed(1)} / ${fileSizeMb} MB)`);
+              }
+            };
             Object.defineProperty(progressCallback, "isCanceled", {
               get: () => shouldStop,
               configurable: true,
             });
 
+            // Adjust workers: 4 workers for standard files, 2 workers for >500MB to avoid DC socket congestion
+            const workerCount = file.size > 500 * 1024 * 1024 ? 2 : 4;
+
             const fileResult = await mtClient.uploadFile({
               file: customFile,
-              workers: 4,
+              workers: workerCount,
               onProgress: progressCallback,
             });
 
-            await mtClient.sendFile(targetChatId, {
-              file: fileResult,
-              caption: `📁 ${file.name}\nPath: ${file.path}`,
-              forceDocument: !/\.(jpg|jpeg|png|gif|webp|mp4|mov|avi)$/i.test(file.name),
-            });
+            // Handle target peer resolution reliably (channels, supergroups, users)
+            let targetPeer: any = targetChatId;
+            try {
+              targetPeer = await mtClient.getInputEntity(targetChatId);
+            } catch (peerErr: any) {
+              console.warn(`[MTProto] Direct getInputEntity failed for ${targetChatId}, checking entity cache:`, peerErr?.message);
+              // Fallback: search in entity cache for channel ID
+              const parsed = utils.parseID(targetChatId);
+              if (parsed) {
+                const [resolvedId, peerType] = utils.resolveId(parsed);
+                if (peerType === Api.PeerChannel && (mtClient as any)._entityCache?.has(resolvedId)) {
+                  const accessHash = (mtClient as any)._entityCache.get(resolvedId);
+                  targetPeer = new Api.InputPeerChannel({
+                    channelId: bigInt(resolvedId.toString()),
+                    accessHash: bigInt(accessHash ? accessHash.toString() : "0"),
+                  });
+                }
+              }
+            }
 
-            uploadSuccess = true;
+            // Media attribute detection:
+            // Telegram rule: Photos (InputMediaUploadedPhoto) must NOT exceed 10 MB.
+            // Any image > 10 MB or video must be sent as Document with proper attributes.
+            const isPhoto = /\.(jpg|jpeg|png|webp)$/i.test(file.name);
+            const isVideo = /\.(mp4|mov|avi|mkv|webm|3gp)$/i.test(file.name);
+            const shouldSendAsPhoto = isPhoto && file.size <= 10 * 1024 * 1024;
+
+            // Send with retry loop for FloodWait
+            let sendAttempts = 0;
+            const maxSendAttempts = 3;
+            while (sendAttempts < maxSendAttempts && !uploadSuccess && !shouldStop) {
+              sendAttempts++;
+              try {
+                await mtClient.sendFile(targetPeer, {
+                  file: fileResult,
+                  caption: `📁 ${file.name}\nPath: ${file.path}`,
+                  forceDocument: !shouldSendAsPhoto && !isVideo,
+                  supportsStreaming: isVideo,
+                  attributes: isVideo
+                    ? [
+                        new Api.DocumentAttributeVideo({
+                          duration: 0,
+                          w: 1280,
+                          h: 720,
+                          supportsStreaming: true,
+                        }),
+                      ]
+                    : undefined,
+                });
+                uploadSuccess = true;
+              } catch (sendErr: any) {
+                const errText = String(sendErr?.errorMessage || sendErr?.message || sendErr);
+                if (errText.includes("FLOOD_WAIT")) {
+                  const waitSeconds = parseInt(errText.replace(/\D/g, ""), 10) || 30;
+                  addLog(`⏳ [MTProto FLOOD_WAIT] Telegram rate-limited: waiting ${waitSeconds}s before retrying sendFile...`);
+                  await new Promise((res) => setTimeout(res, (waitSeconds + 2) * 1000));
+                  continue;
+                }
+                throw sendErr;
+              }
+            }
+
+            if (!uploadSuccess && !shouldStop) {
+              throw new Error(`Failed to deliver ${file.name} to chat after ${maxSendAttempts} attempts.`);
+            }
+
             globalState.successfulFiles++;
             globalState.processedBytes += file.size;
-            addLog(`✓ [${i + 1}/${files.length}] MTProto Uploaded to Telegram: ${file.name}`);
+            addLog(`✓ [${i + 1}/${files.length}] MTProto Uploaded to Telegram: ${file.name} (${fileSizeMb} MB)`);
           }
           // MODE B: Telegram Bot API (50 MB Limit)
           else {

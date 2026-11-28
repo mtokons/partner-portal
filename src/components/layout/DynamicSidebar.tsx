@@ -48,10 +48,10 @@ interface DynamicSidebarProps {
 
 const getTierBadge = (tier: string) => {
   switch (tier.toLowerCase()) {
-    case "platinum": return { emoji: "👑", color: "from-purple-500/20 to-indigo-500/20 border-purple-500/30 text-purple-300" };
-    case "diamond":  return { emoji: "💎", color: "from-cyan-500/20 to-blue-500/20 border-cyan-500/30 text-cyan-300" };
-    case "gold":     return { emoji: "✨", color: "from-amber-500/20 to-orange-500/20 border-amber-500/30 text-amber-300" };
-    default:         return { emoji: "🛡️", color: "from-slate-400/20 to-slate-500/20 border-slate-400/30 text-slate-300" };
+    case "platinum": return { emoji: "👑", color: "bg-white/10 border-white/15 text-white" };
+    case "diamond":  return { emoji: "💎", color: "bg-sky-500/10 border-sky-300/20 text-sky-200" };
+    case "gold":     return { emoji: "✨", color: "bg-amber-500/10 border-amber-300/20 text-amber-200" };
+    default:         return { emoji: "🛡️", color: "bg-white/10 border-white/15 text-slate-200" };
   }
 };
 
@@ -93,15 +93,12 @@ export default function DynamicSidebar({
 
       <aside
         className={cn(
-          "fixed left-0 top-0 z-50 h-screen sidebar-mesh text-sidebar-foreground flex flex-col shadow-2xl transition-all duration-300 ease-in-out",
+          "fixed left-0 top-0 z-50 h-screen sidebar-mesh text-sidebar-foreground flex flex-col transition-all duration-300 ease-in-out",
           "lg:translate-x-0 lg:z-40",
           open ? "translate-x-0" : "-translate-x-full",
           isMini ? "w-20" : "w-64"
         )}
       >
-        {/* Decorative border */}
-        <div className="absolute right-0 top-0 bottom-0 w-px bg-gradient-to-b from-transparent via-[rgba(99,130,245,0.3)] to-transparent pointer-events-none" />
-
         {/* Brand Header */}
         <div className={cn("p-6 pb-4 shrink-0 transition-all", isMini && "p-4")}>
           <div className="flex items-center justify-between">
@@ -111,7 +108,7 @@ export default function DynamicSidebar({
               <div className="flex items-center gap-3 animate-in fade-in slide-in-from-left-2 duration-300">
                 <img src={partnerLogoUrl || "/assets/sccg-logo.png"} alt="SCCG Logo" className="h-9 w-auto object-contain" />
                 <div className="border-l border-white/10 pl-3">
-                  <h1 className="text-[14px] font-bold text-white tracking-tight leading-none font-[family-name:var(--font-outfit)]">
+                  <h1 className="text-[14px] font-semibold text-white leading-none">
                     {meta.label}
                   </h1>
                   <p className="text-[10px] text-slate-300 uppercase tracking-[0.12em] mt-1 font-medium">
@@ -144,7 +141,7 @@ export default function DynamicSidebar({
           {/* Tier Badge (Partner only) */}
           {consoleName === "partner" && tier && !isMini && (
             <div className={cn(
-              "mt-3 px-3 py-2 rounded-xl border bg-gradient-to-r text-xs font-bold tracking-wide text-center animate-in fade-in slide-in-from-top-2 duration-300",
+              "mt-3 px-3 py-2 rounded-lg border text-xs font-semibold tracking-wide text-center animate-in fade-in slide-in-from-top-2 duration-300",
               tier.color
             )}>
               {tier.emoji} Proud SCCG {tierStatus} Partner
@@ -261,7 +258,7 @@ export default function DynamicSidebar({
                           "group flex items-center gap-3 rounded-xl text-sm font-medium transition-all duration-200 relative overflow-hidden",
                           isMini ? "justify-center p-3 h-12 w-12 mx-auto" : "px-3 py-2.5",
                           isActive
-                            ? "bg-gradient-to-r from-indigo-600/35 to-indigo-600/15 text-white shadow-sm border border-indigo-400/30 font-semibold"
+                            ? "bg-primary/15 text-white border border-primary/30 font-semibold"
                             : "text-slate-200 hover:bg-white/10 hover:text-white"
                         )}
                       >
@@ -271,7 +268,7 @@ export default function DynamicSidebar({
                         <Icon
                           className={cn(
                             "h-4 w-4 shrink-0 transition-colors",
-                            isActive ? "text-indigo-400" : "text-slate-400 group-hover:text-white"
+                            isActive ? "text-primary" : "text-slate-400 group-hover:text-white"
                           )}
                         />
                         {!isMini && <span className="flex-1 truncate">{item.label}</span>}
@@ -291,7 +288,7 @@ export default function DynamicSidebar({
         {/* Footer */}
         <div className={cn("p-4 border-t border-white/10 shrink-0 transition-all", isMini && "p-2")}>
           <div className={cn("flex items-center gap-2.5 px-1", isMini && "justify-center")}>
-            <div className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_6px_2px_rgba(52,211,153,0.5)]" />
+            <div className="h-2 w-2 rounded-full bg-emerald-400" />
             {!isMini && <p className="text-[10px] text-white/75 font-medium">System operational</p>}
           </div>
           {!isMini && (

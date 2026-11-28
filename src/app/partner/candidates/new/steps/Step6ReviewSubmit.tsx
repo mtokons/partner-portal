@@ -1,17 +1,20 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { Loader2, Trash2, Pencil } from "lucide-react";
-import { finalizeRegistrationAction, addServiceOrderAction } from "@/app/partner/candidates/actions";
-import type { WizardState, SelectedService } from "../WizardShell";
 import type { PartnerMargin } from "@/types";
+import type { WizardState, SelectedService } from "../WizardShell";
+import { finalizeRegistrationAction, addServiceOrderAction } from "../../actions";
 
 interface Step6ReviewSubmitProps {
   state: WizardState;
-  partnerMargin: PartnerMargin;
-  partnerId: string;
-  onDone: (result: { submissionId: string; candidateId: string }) => void;
+  partnerMargin?: PartnerMargin;
+  partnerMarginPercentage?: PartnerMargin;
+  partnerId?: string;
+  onDone?: (result: { candidateId: string; submissionId?: string }) => void;
   onBack: () => void;
+  onReset?: () => void;
+  isAddingOrderOnly?: boolean;
+  basePath?: string;
   secondaryCurrency?: string;
   exchangeRate?: number;
 }
@@ -23,8 +26,6 @@ const CSYM: Record<string, string> = {
 
 export function Step6ReviewSubmit({
   state,
-  partnerMargin,
-  partnerId,
   onDone,
   onBack,
   secondaryCurrency = "EUR",
@@ -32,208 +33,220 @@ export function Step6ReviewSubmit({
 }: Step6ReviewSubmitProps) {
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
-  const { personalInfo, paymentOption, paymentMethod, paymentReference } = state;
-  
-  // Editable services state
-  const [editingServices, setEditingServices] = useState(false);
-  const [services, setServices] = useState<SelectedService[]>(state.selectedServices);
 
-  function updateQty(idx: number, qty: number) {
-    if (qty < 1) return;
-    setServices((prev) => prev.map((s, i) => (i === idx ? { ...s, quantity: qty } : s)));
-  }
+  const { personalInfo: p, financialSplit: f } = state;
+  const isExisting = !!state.existingCandidateId;
+  const showSec = secondaryCurrency !== "EUR" && exchangeRate > 1;
+  const secSym = CSYM[secondaryCurrency] || secondaryCurrency;
+  const fmtSec = (eur: number) => `${secSym}${Math.round(eur * exchangeRate).toLocaleString()}`;
 
-  function removeService(idx: number) {
-    setServices((prev) => prev.filter((_, i) => i !== idx));
-  }
+  const effectivePaidNow =
+    state.paymentOption === "pay-now"
+      ? state.paidAmount !== undefined
+        ? state.paidAmount
+        : f?.depositAmount ?? 0
+      : 0;
+  const remainingDue = Math.max(0, Math.round(((f?.totalServiceFee ?? 0) - effectivePaidNow) * 100) / 100);
 
   function handleSubmit() {
-    if (services.length === 0) {
-      setError("Please select at least one service.");
-      return;
-    }
     setError(null);
     startTransition(async () => {
-      let result: { candidateId: string; submissionId: string } | { error: string };
-
-      if (state.existingCandidateId) {
-        result = await addServiceOrderAction(state.existingCandidateId, {
-          workflowCategory: personalInfo.workflowCategory,
-          selectedServices: services,
-          partnerMarginPercentage: partnerMargin,
-          paymentOption,
-          paymentMethod,
-          paymentReference,
-          personalInfoUpdates: {
-            fullName: personalInfo.fullName,
-            email: personalInfo.email,
-            phone: personalInfo.phone,
-            address: personalInfo.address,
-            nationality: personalInfo.nationality,
-            country: personalInfo.country,
-            passportNumber: personalInfo.passportNumber,
-            nationalId: personalInfo.nationalId,
-          },
+      if (isExisting) {
+        const res = await addServiceOrderAction(state.existingCandidateId!, {
+          selectedServices: state.selectedServices.map((s) => ({
+            servicePricingId: s.servicePricingId,
+            serviceName: s.serviceName,
+            packageType: s.packageType,
+            basePrice: s.basePrice,
+            quantity: s.quantity,
+            initialPaymentAmount: s.initialPaymentAmount,
+          })),
+          workflowCategory: p.workflowCategory,
+          paymentOption: state.paymentOption,
+          paymentPlan: state.paymentPlan,
+          paidAmount: effectivePaidNow,
+          paymentNote: state.paymentNote,
+          paymentMethod: state.paymentMethod,
+          paymentReference: state.paymentReference,
+          paymentDate: state.paymentDate,
+          discountType: state.discountType,
+          discountValue: state.discountValue,
+          selectedPartnerId: state.selectedPartnerId,
         });
-      } else {
-        result = await finalizeRegistrationAction({
-            partnerId: state.selectedPartnerId || partnerId,
-            workflowCategory: personalInfo.workflowCategory,
-            candidateType: personalInfo.candidateType,
-            fullName: personalInfo.fullName,
-            dateOfBirth: personalInfo.dateOfBirth,
-            email: personalInfo.email,
-            phone: personalInfo.phone,
-            address: personalInfo.address,
-            passportNumber: personalInfo.passportNumber,
-            nationalId: personalInfo.nationalId,
-            nationality: personalInfo.nationality,
-            country: personalInfo.country,
-            selectedServices: services,
-            partnerMarginPercentage: partnerMargin,
-            paymentOption,
-            paymentMethod,
-            paymentReference,
-          });
-      }
 
-      if ("error" in result) {
-        setError(result.error);
+        if (res.success && res.candidateId) {
+          onDone?.({
+            candidateId: res.candidateId,
+            submissionId: res.submissionId || res.serviceOrderId,
+          });
+        } else {
+          setError(res.error ?? "Submission failed.");
+        }
       } else {
-        onDone(result);
+        const res = await finalizeRegistrationAction({
+          personalInfo: p,
+          selectedServices: state.selectedServices.map((s) => ({
+            servicePricingId: s.servicePricingId,
+            serviceName: s.serviceName,
+            packageType: s.packageType,
+            basePrice: s.basePrice,
+            quantity: s.quantity,
+            initialPaymentAmount: s.initialPaymentAmount,
+          })),
+          paymentOption: state.paymentOption,
+          paymentPlan: state.paymentPlan,
+          paidAmount: effectivePaidNow,
+          paymentNote: state.paymentNote,
+          paymentMethod: state.paymentMethod,
+          paymentReference: state.paymentReference,
+          paymentDate: state.paymentDate,
+          discountType: state.discountType,
+          discountValue: state.discountValue,
+          selectedPartnerId: state.selectedPartnerId,
+          uploadedDocuments: state.uploadedDocuments,
+        });
+
+        if (res.success && res.candidateId) {
+          onDone?.({
+            candidateId: res.candidateId,
+            submissionId: res.submissionId || res.serviceOrderId,
+          });
+        } else {
+          setError(res.error ?? "Submission failed.");
+        }
       }
     });
   }
-
-  const fmt = (n: number) => `€${n.toLocaleString("en-US", { minimumFractionDigits: 2 })}`;
-
-  const totalFee = services.reduce((s, svc) => s + svc.basePrice * svc.quantity, 0);
 
   return (
     <div className="space-y-5">
       <div>
         <h2 className="text-lg font-semibold">Review & Submit</h2>
         <p className="text-sm text-muted-foreground mt-1">
-          {state.existingCandidateId
-            ? "Review the service order details before adding to this candidate."
-            : "Review all details before registering the candidate."}
+          Verify all details, discount deduction, and payment checkout before final submission.
         </p>
       </div>
 
-      <div className="space-y-4 text-sm">
-        {/* Personal */}
-        <div className="bg-muted/30 rounded-xl p-4 space-y-1.5">
-          <p className="font-semibold text-foreground">Candidate</p>
-          <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-muted-foreground">
-            <span>Name</span><span className="text-foreground font-medium">{personalInfo.fullName}</span>
-            <span>Email</span><span className="text-foreground">{personalInfo.email}</span>
-            {personalInfo.candidateType && (
-              <>
-                <span>Candidate Type</span><span className="text-foreground font-medium">{personalInfo.candidateType}</span>
-              </>
-            )}
-            <span>Category</span><span className="text-foreground">{personalInfo.workflowCategory}</span>
-            <span>Country</span><span className="text-foreground">{personalInfo.country}</span>
-          </div>
-        </div>
+      {/* Personal Info Summary */}
+      <Section title="Personal Information">
+        <Grid>
+          <Field label="Full Name" value={p.fullName} />
+          <Field label="Email" value={p.email} />
+          <Field label="Phone" value={p.phone} />
+          <Field label="Nationality" value={p.nationality} />
+          <Field label="Country" value={p.country} />
+          <Field label="Date of Birth" value={p.dateOfBirth || "—"} />
+          <Field label="Passport" value={p.passportNumber || "—"} />
+          <Field label="Candidate Type" value={p.candidateType || "—"} />
+          <Field label="Workflow Category" value={p.workflowCategory} />
+        </Grid>
+      </Section>
 
-        {/* Editable Services */}
-        <div className="bg-muted/30 rounded-xl p-4 space-y-2">
-          <div className="flex items-center justify-between">
-            <p className="font-semibold text-foreground">Services ({services.length})</p>
-            <button
-              onClick={() => setEditingServices(!editingServices)}
-              className="text-xs flex items-center gap-1 text-primary hover:text-primary/80 transition-colors"
-            >
-              <Pencil className="w-3 h-3" />
-              {editingServices ? "Done Editing" : "Edit"}
-            </button>
-          </div>
-          <div className="space-y-2">
-            {services.map((s, idx) => (
-              <div key={s.servicePricingId} className="flex items-center justify-between gap-2 text-muted-foreground">
-                <span className="flex-1 truncate">{s.serviceName}</span>
-                {editingServices ? (
-                  <div className="flex items-center gap-2">
-                    <div className="flex items-center gap-1">
-                      <button
-                        onClick={() => updateQty(idx, s.quantity - 1)}
-                        disabled={s.quantity <= 1}
-                        className="w-6 h-6 rounded border flex items-center justify-center text-xs hover:bg-muted disabled:opacity-30"
-                      >
-                        −
-                      </button>
-                      <span className="text-xs font-medium w-6 text-center text-foreground">{s.quantity}</span>
-                      <button
-                        onClick={() => updateQty(idx, s.quantity + 1)}
-                        className="w-6 h-6 rounded border flex items-center justify-center text-xs hover:bg-muted"
-                      >
-                        +
-                      </button>
-                    </div>
-                    <span className="text-foreground text-xs w-20 text-right">{fmt(s.basePrice * s.quantity)}</span>
-                    <button
-                      onClick={() => removeService(idx)}
-                      className="text-muted-foreground hover:text-red-500 p-1"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ) : (
-                  <span className="text-foreground">
-                    {s.quantity > 1 ? `${s.quantity} × ` : ""}{fmt(s.basePrice * s.quantity)}
+      {/* Selected Services */}
+      <Section title="Selected Services">
+        <ul className="text-sm space-y-1">
+          {state.selectedServices.map((s: SelectedService) => (
+            <li key={s.servicePricingId} className="flex justify-between">
+              <span>
+                {s.serviceName} × {s.quantity}
+              </span>
+              <span className="font-medium">
+                €{(s.basePrice * s.quantity).toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                {showSec && (
+                  <span className="text-xs font-normal text-muted-foreground ml-1">
+                    (≈ {fmtSec(s.basePrice * s.quantity)})
                   </span>
                 )}
-              </div>
-            ))}
-          </div>
-          {services.length > 0 && (
-            <div className="flex justify-between pt-2 border-t border-dashed">
-              <span className="font-medium text-foreground">Total</span>
-              <span className="font-bold text-foreground">{fmt(totalFee)}</span>
-            </div>
-          )}
-        </div>
+              </span>
+            </li>
+          ))}
+        </ul>
+      </Section>
 
-        {/* Financial */}
-        {state.financialSplit && (
-          <div className="bg-muted/30 rounded-xl p-4 space-y-1.5">
-            <p className="font-semibold text-foreground">Financial Split</p>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">Total Fee</span>
-              <span className="font-bold">{fmt(state.financialSplit.totalServiceFee)}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">Your Share ({partnerMargin}%)</span>
-              <span className="text-green-600 dark:text-green-400">{fmt(state.financialSplit.partnerShare)}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">SCCG Share</span>
-              <span className="text-foreground">{fmt(state.financialSplit.sccgShare)}</span>
-            </div>
-          </div>
-        )}
+      {/* Financial Split & Discount */}
+      {f && (
+        <Section title="Financial Summary & Discount">
+          <Grid>
+            <Field
+              label="Subtotal"
+              value={`€${f.subtotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}${showSec ? ` (≈ ${fmtSec(f.subtotal)})` : ""}`}
+            />
+            <Field
+              label="Discount Deducted"
+              value={
+                f.discountAmount > 0
+                  ? `−€${f.discountAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })} (${
+                      f.discountType === "percent" ? `${f.discountValue}%` : "Direct"
+                    })`
+                  : "None (€0.00)"
+              }
+            />
+            <Field
+              label="Net Total Value"
+              value={`€${f.totalServiceFee.toLocaleString("en-US", { minimumFractionDigits: 2 })}${showSec ? ` (≈ ${fmtSec(f.totalServiceFee)})` : ""}`}
+            />
+            <Field
+              label={`SCCG Share (${100 - f.marginPercentage}%)`}
+              value={`€${f.sccgShare.toLocaleString("en-US", { minimumFractionDigits: 2 })}${showSec ? ` (≈ ${fmtSec(f.sccgShare)})` : ""}`}
+            />
+            <Field
+              label={`Partner Share (${f.marginPercentage}%)`}
+              value={`€${f.partnerShare.toLocaleString("en-US", { minimumFractionDigits: 2 })}${showSec ? ` (≈ ${fmtSec(f.partnerShare)})` : ""}`}
+            />
+            <Field
+              label="Required Deposit"
+              value={`€${f.depositAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })}${showSec ? ` (≈ ${fmtSec(f.depositAmount)})` : ""}`}
+            />
+          </Grid>
+        </Section>
+      )}
 
-        {/* Payment */}
-        <div className="bg-muted/30 rounded-xl p-4">
-          <p className="font-semibold text-foreground mb-1">Payment</p>
-          <p className="text-muted-foreground capitalize">
-            {paymentOption === "pay-now" ? "Deposit paid online" : "Pay later"}
-            {paymentReference && (
-              <span className="ml-2 font-mono text-xs text-foreground">{paymentReference}</span>
-            )}
-          </p>
-        </div>
-      </div>
+      {/* Payment Checkout Summary */}
+      <Section title="Payment Checkout">
+        <Grid>
+          <Field
+            label="Checkout Option"
+            value={
+              state.paymentOption === "pay-now"
+                ? `Pay Now (${
+                    state.paymentPlan === "full"
+                      ? "100% Full Payment"
+                      : state.paymentPlan === "custom"
+                      ? "Custom Partial Payment"
+                      : "Initial Deposit"
+                  })`
+                : "Pay Later (Invoice Only)"
+            }
+          />
+          <Field
+            label="Amount Paid Now"
+            value={`€${effectivePaidNow.toLocaleString("en-US", { minimumFractionDigits: 2 })}${
+              showSec && effectivePaidNow > 0 ? ` (≈ ${fmtSec(effectivePaidNow)})` : ""
+            }`}
+          />
+          <Field
+            label="Remaining Due"
+            value={`€${remainingDue.toLocaleString("en-US", { minimumFractionDigits: 2 })}${
+              showSec && remainingDue > 0 ? ` (≈ ${fmtSec(remainingDue)})` : ""
+            }`}
+          />
+          <Field label="Payment Method" value={String(state.paymentMethod ?? "—")} />
+          <Field label="Reference / TrxID" value={state.paymentReference || "—"} />
+          {state.paymentNote && <Field label="Checkout Note" value={state.paymentNote} />}
+        </Grid>
+      </Section>
 
+      {/* Error */}
       {error && (
-        <div className="rounded-xl bg-red-50 dark:bg-red-900/20 px-4 py-3 text-sm text-red-600 dark:text-red-400">
+        <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-sm">
           {error}
         </div>
       )}
 
-      <div className="flex items-center justify-between pt-1">
+      {/* Navigation */}
+      <div className="flex justify-between pt-2">
         <button
+          type="button"
           onClick={onBack}
           disabled={isPending}
           className="px-4 py-2 rounded-xl border text-sm font-medium hover:bg-muted transition-colors disabled:opacity-50"
@@ -241,20 +254,42 @@ export function Step6ReviewSubmit({
           ← Back
         </button>
         <button
+          type="button"
           onClick={handleSubmit}
-          disabled={isPending || services.length === 0}
-          className="px-6 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 disabled:opacity-50 transition-colors flex items-center gap-2"
+          disabled={isPending}
+          className="px-6 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 transition-colors disabled:opacity-50"
         >
-          {isPending ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              {state.existingCandidateId ? "Adding Services…" : "Registering…"}
-            </>
-          ) : (
-            state.existingCandidateId ? "Submit Service Order" : "Submit Registration"
-          )}
+          {isPending
+            ? isExisting
+              ? "Adding Service Order…"
+              : "Submitting…"
+            : isExisting
+            ? "Confirm & Add Service Order"
+            : "Submit Registration ✓"}
         </button>
       </div>
+    </div>
+  );
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="p-4 rounded-xl border space-y-2">
+      <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{title}</h3>
+      {children}
+    </div>
+  );
+}
+
+function Grid({ children }: { children: React.ReactNode }) {
+  return <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-sm">{children}</div>;
+}
+
+function Field({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <span className="text-muted-foreground">{label}:</span>{" "}
+      <span className="font-medium">{value}</span>
     </div>
   );
 }

@@ -1,0 +1,23 @@
+{
+  "mode": "dry-run",
+  "at": "2026-10-31T09:05:38.740Z",
+  "clients": {
+    "referenced": 91,
+    "matchedExisting": 91,
+    "created": 0
+  },
+  "income": {
+    "source": 154,
+    "created": 0,
+    "alreadyMigrated": 154,
+    "totalBdt": 1841655,
+    "totalEur": 13645.05
+  },
+  "expenses": {
+    "source": 136,
+    "created": 0,
+    "alreadyMigrated": 136,
+    "totalEur": 8543.05
+  },
+  "warnings": []
+}

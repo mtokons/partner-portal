@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { requirePermission } from "@/lib/permissions";
 import { getCandidateById, getCandidateServices, getProducts } from "@/lib/sharepoint";
+import { getEurToRate } from "@/lib/currency";
 import { WizardShell } from "@/app/partner/candidates/new/WizardShell";
 import { Repository } from "@/lib/repository";
 
@@ -11,9 +12,10 @@ export default async function SccgRegisterCandidatePage({
 }) {
   await requirePermission("candidate.create");
   const { candidateId, email, name } = await searchParams;
-  const [products, partners] = await Promise.all([
+  const [products, partners, rate] = await Promise.all([
     getProducts(),
     Repository.partners.getAll(),
+    getEurToRate("BDT"),
   ]);
   const existingCandidate = candidateId ? await getCandidateById(candidateId) : null;
   if (candidateId && !existingCandidate) notFound();
@@ -29,10 +31,10 @@ export default async function SccgRegisterCandidatePage({
         partnerMargin={existingCandidate?.marginPercentage || 15}
         partnerId={existingCandidate?.partnerId || "SCCG-DIRECT"}
         products={products}
-        availablePartners={partners.map(p => ({ id: p.id, companyName: p.companyName }))}
+        availablePartners={partners.map(p => ({ id: p.id, companyName: p.company || p.name, marginPercentage: p.marginPercentage }))}
         routeBase="/sccg/candidates"
-        secondaryCurrency="EUR"
-        exchangeRate={1}
+        secondaryCurrency="BDT"
+        exchangeRate={rate}
         existingCandidate={existingCandidate ? {
           id: existingCandidate.id,
           fullName: existingCandidate.fullName,

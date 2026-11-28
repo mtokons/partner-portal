@@ -113,50 +113,36 @@ function LoginContent() {
   }
 
   return (
-    <div className="min-h-screen flex bg-[#060818] relative overflow-hidden">
+    <div className="min-h-screen flex bg-[#f5f5f7] text-[#1d1d1f]">
 
       {/* ── Ambient background ── */}
-      <div className="absolute inset-0 pointer-events-none">
-        <div className="absolute top-0 left-1/4 h-[500px] w-[500px] rounded-full bg-indigo-600/15 blur-[120px]" />
-        <div className="absolute bottom-0 right-1/4 h-[400px] w-[400px] rounded-full bg-violet-600/12 blur-[100px]" />
-        <div className="absolute top-1/2 left-0 h-[300px] w-[300px] rounded-full bg-blue-600/8 blur-[80px]" />
-        {/* Grid overlay */}
-        <div
-          className="absolute inset-0 opacity-[0.04]"
-          style={{
-            backgroundImage: `linear-gradient(rgba(99,102,241,1) 1px, transparent 1px), linear-gradient(90deg, rgba(99,102,241,1) 1px, transparent 1px)`,
-            backgroundSize: "48px 48px",
-          }}
-        />
-      </div>
-
       {/* ── Left panel — branding (hidden on mobile) ── */}
-      <div className="hidden lg:flex lg:w-5/12 xl:w-1/2 flex-col justify-between p-14 relative z-10">
+      <div className="hidden lg:flex lg:w-5/12 xl:w-1/2 flex-col justify-between border-r border-[#e0e0e0] bg-white p-14">
         {/* Logo */}
         <div className="flex items-center gap-3">
           <img src="/assets/sccg-logo.png" alt="SCCG Logo" className="h-12 w-auto object-contain" />
-          <div className="border-l border-white/10 pl-3">
-            <p className="text-white font-bold text-[15px] leading-none font-[family-name:var(--font-outfit)]">Partner Portal</p>
-            <p className="text-white/40 text-[10px] uppercase tracking-widest mt-1">by SCCG</p>
+          <div className="border-l border-[#e0e0e0] pl-3">
+            <p className="text-[#1d1d1f] font-semibold text-[15px] leading-none">Partner Portal</p>
+            <p className="text-[#7a7a7a] text-[10px] uppercase tracking-widest mt-1">by SCCG</p>
           </div>
         </div>
 
         {/* Headline */}
         <div>
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 mb-6">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="text-xs text-indigo-300 font-medium">Enterprise B2B Platform</span>
+          <div className="inline-flex items-center gap-2 rounded-full border border-[#e0e0e0] bg-[#f5f5f7] px-3 py-1.5 mb-6">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#0066cc]" />
+            <span className="text-xs text-[#333333] font-medium">Enterprise B2B Platform</span>
           </div>
 
-          <h1 className="text-5xl xl:text-6xl font-black text-white leading-[1.05] tracking-tight font-[family-name:var(--font-outfit)]">
+          <h1 className="text-5xl xl:text-6xl font-semibold text-[#1d1d1f] leading-[1.05]">
             Your business,
             <br />
-            <span className="bg-gradient-to-r from-indigo-400 via-violet-400 to-purple-400 bg-clip-text text-transparent">
+            <span className="text-[#0066cc]">
               crystal clear.
             </span>
           </h1>
 
-          <p className="mt-6 text-white/50 text-lg leading-relaxed max-w-sm">
+          <p className="mt-6 text-[#7a7a7a] text-lg leading-relaxed max-w-sm">
             Access orders, financials, clients and performance insights — all in one place.
           </p>
 
@@ -164,12 +150,12 @@ function LoginContent() {
           <div className="mt-10 space-y-4">
             {features.map((f) => (
               <div key={f.label} className="flex items-center gap-4">
-                <div className="h-10 w-10 rounded-xl bg-white/5 border border-white/8 flex items-center justify-center shrink-0">
-                  <f.icon className="h-4.5 w-4.5 text-indigo-400" />
+                <div className="h-10 w-10 rounded-lg bg-[#f5f5f7] border border-[#e0e0e0] flex items-center justify-center shrink-0">
+                  <f.icon className="h-4.5 w-4.5 text-[#0066cc]" />
                 </div>
                 <div>
-                  <p className="text-sm font-semibold text-white/80">{f.label}</p>
-                  <p className="text-xs text-white/35">{f.desc}</p>
+                  <p className="text-sm font-semibold text-[#1d1d1f]">{f.label}</p>
+                  <p className="text-xs text-[#7a7a7a]">{f.desc}</p>
                 </div>
               </div>
             ))}
@@ -177,8 +163,8 @@ function LoginContent() {
         </div>
 
         {/* Bottom */}
-        <div className="text-[10px] text-white/25 space-y-1">
-          <p className="font-bold text-white/40 uppercase tracking-widest">SCCG Career Lab UG (Haftungsbeschränkt)</p>
+        <div className="text-[10px] text-[#7a7a7a] space-y-1">
+          <p className="font-semibold text-[#333333] uppercase tracking-widest">SCCG Career Lab UG (Haftungsbeschränkt)</p>
           <p>Julius-Ludowieg-Straße 46, 21073 Hamburg</p>
           <p>© 2026 SCCG. All rights reserved.</p>
         </div>
@@ -186,29 +172,29 @@ function LoginContent() {
 
       {/* ── Right panel — login form ── */}
       <div className="flex-1 flex items-center justify-center p-6 relative z-10">
-        <div className="w-full max-w-[400px]">
+        <div className="w-full max-w-[400px] rounded-lg border border-[#e0e0e0] bg-white p-6 shadow-sm sm:p-8">
 
           {/* Card */}
-          <div className="rounded-3xl bg-white/[0.055] border border-white/10 backdrop-blur-xl p-8 shadow-2xl">
+          <div>
 
             {/* Mobile logo */}
             <div className="flex lg:hidden items-center gap-3 mb-8">
               <img src="/assets/sccg-logo.png" alt="SCCG Logo" className="h-10 w-auto object-contain" />
-              <p className="text-white font-bold text-sm border-l border-white/10 pl-3">SCCG Partner Portal</p>
+              <p className="text-[#1d1d1f] font-semibold text-sm border-l border-[#e0e0e0] pl-3">SCCG Partner Portal</p>
             </div>
 
-            <h2 className="text-2xl font-black text-white tracking-tight font-[family-name:var(--font-outfit)]">
+            <h2 className="text-2xl font-semibold text-[#1d1d1f] tracking-tight">
               Welcome back
             </h2>
-            <p className="text-white/40 text-sm mt-1.5 mb-8">Sign in to your account to continue</p>
+            <p className="text-[#7a7a7a] text-sm mt-1.5 mb-8">Sign in to your account to continue</p>
 
             <form onSubmit={handleSubmit} className="space-y-4">
               {/* Email */}
               <div>
-                <label className="block text-xs font-semibold text-white/50 uppercase tracking-wider mb-2">
+                <label className="block text-xs font-semibold text-[#7a7a7a] uppercase tracking-wider mb-2">
                   Email Address
                 </label>
-                <div className={`relative rounded-xl transition-all duration-200 ${focusedField === "email" ? "ring-2 ring-indigo-500/50" : ""}`}>
+                <div className={`relative rounded-md transition-all duration-200 ${focusedField === "email" ? "ring-2 ring-[#0071e3]/30" : ""}`}>
                   <input
                     id="email"
                     type="email"
@@ -218,17 +204,17 @@ function LoginContent() {
                     onFocus={() => setFocusedField("email")}
                     onBlur={() => setFocusedField(null)}
                     required
-                    className="w-full h-12 px-4 rounded-xl bg-white/8 border border-white/12 text-white placeholder:text-white/25 text-sm outline-none transition-all focus:bg-white/12 focus:border-indigo-500/50"
+                    className="w-full h-12 px-4 rounded-md bg-white border border-[#d2d2d7] text-[#1d1d1f] placeholder:text-[#7a7a7a] text-sm outline-none transition-all focus:border-[#0071e3] focus:ring-2 focus:ring-[#0071e3]/20"
                   />
                 </div>
               </div>
 
               {/* Password */}
               <div>
-                <label className="block text-xs font-semibold text-white/50 uppercase tracking-wider mb-2">
+                <label className="block text-xs font-semibold text-[#7a7a7a] uppercase tracking-wider mb-2">
                   Password
                 </label>
-                <div className={`relative rounded-xl transition-all duration-200 ${focusedField === "password" ? "ring-2 ring-indigo-500/50" : ""}`}>
+                <div className={`relative rounded-md transition-all duration-200 ${focusedField === "password" ? "ring-2 ring-[#0071e3]/30" : ""}`}>
                   <input
                     id="password"
                     type={showPass ? "text" : "password"}
@@ -238,12 +224,12 @@ function LoginContent() {
                     onFocus={() => setFocusedField("password")}
                     onBlur={() => setFocusedField(null)}
                     required
-                    className="w-full h-12 px-4 pr-12 rounded-xl bg-white/8 border border-white/12 text-white placeholder:text-white/25 text-sm outline-none transition-all focus:bg-white/12 focus:border-indigo-500/50"
+                    className="w-full h-12 px-4 pr-12 rounded-md bg-white border border-[#d2d2d7] text-[#1d1d1f] placeholder:text-[#7a7a7a] text-sm outline-none transition-all focus:border-[#0071e3] focus:ring-2 focus:ring-[#0071e3]/20"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPass(!showPass)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-white/30 hover:text-white/60 transition-colors"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[#7a7a7a] hover:text-[#1d1d1f] transition-colors"
                   >
                     {showPass ? <EyeOff className="h-4.5 w-4.5" /> : <Eye className="h-4.5 w-4.5" />}
                   </button>
@@ -274,7 +260,7 @@ function LoginContent() {
 
               {/* Forgot password */}
               <div className="flex justify-end">
-                <a href="/forgot-password" className="text-xs text-indigo-400 hover:text-indigo-300 font-medium transition-colors">
+                <a href="/forgot-password" className="text-xs text-[#0066cc] hover:text-[#004f9e] font-medium transition-colors">
                   Forgot password?
                 </a>
               </div>
@@ -283,8 +269,7 @@ function LoginContent() {
               <button
                 type="submit"
                 disabled={loading}
-                className="relative w-full h-12 rounded-xl font-semibold text-sm text-white overflow-hidden transition-all duration-200 mt-2 group disabled:opacity-70"
-                style={{ background: "linear-gradient(135deg, #6366f1 0%, #7c3aed 100%)" }}
+                className="relative w-full h-12 rounded-full bg-[#0066cc] font-medium text-sm text-white transition-colors hover:bg-[#005bb5] mt-2 disabled:opacity-70"
               >
                 <span className="relative z-10 flex items-center justify-center gap-2">
                   {loading ? (
@@ -299,16 +284,15 @@ function LoginContent() {
                     </>
                   )}
                 </span>
-                <div className="absolute inset-0 bg-white/0 group-hover:bg-white/10 transition-all" />
               </button>
 
               {/* Divider */}
               <div className="relative my-6">
                 <div className="absolute inset-0 flex items-center">
-                  <div className="w-full border-t border-white/10" />
+                  <div className="w-full border-t border-[#e0e0e0]" />
                 </div>
                 <div className="relative flex justify-center text-xs uppercase">
-                  <span className="bg-[#0c1024] px-2 text-white/30 backdrop-blur-xl">Or continue with</span>
+                  <span className="bg-white px-2 text-[#7a7a7a]">Or continue with</span>
                 </div>
               </div>
 
@@ -351,7 +335,7 @@ function LoginContent() {
                   }
                 }}
                 disabled={loading}
-                className="w-full h-12 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center gap-3 font-semibold text-sm text-white/80 transition-all hover:bg-white/10 hover:border-white/20 disabled:opacity-50"
+                className="w-full h-12 rounded-full bg-white border border-[#d2d2d7] flex items-center justify-center gap-3 font-medium text-sm text-[#1d1d1f] transition-colors hover:bg-[#f5f5f7] disabled:opacity-50"
               >
                 <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" alt="Google" className="w-5 h-5 font-[family-name:var(--font-outfit)]" />
                 Sign in with Google
@@ -360,13 +344,16 @@ function LoginContent() {
 
 
             {/* Create account link */}
-            <p className="text-center text-sm text-white/40 mt-8">
+            <p className="text-center text-sm text-[#7a7a7a] mt-8">
               Don&apos;t have an account?{" "}
-              <a href="/register" className="text-indigo-400 hover:text-indigo-300 font-medium transition-colors">
+              <a href="/register" className="text-[#0066cc] hover:text-[#004f9e] font-medium transition-colors">
                 Create account
               </a>
             </p>
           </div>
+          <p className="mt-4 text-center text-xs text-[#7a7a7a]">
+            <a href="/impressum" className="hover:text-[#1d1d1f] underline underline-offset-4">Impressum</a>
+          </p>
         </div>
       </div>
     </div>
@@ -376,10 +363,10 @@ function LoginContent() {
 export default function LoginPage() {
   return (
     <Suspense fallback={
-      <div className="min-h-screen flex items-center justify-center bg-[#060818] p-6">
+      <div className="min-h-screen flex items-center justify-center bg-[#f5f5f7] p-6">
         <div className="animate-pulse flex flex-col items-center gap-3">
-          <div className="h-10 w-10 rounded-full border-2 border-white/20 border-t-white animate-spin" />
-          <p className="text-white/40 text-xs tracking-widest uppercase font-bold">Loading Secure Auth Console...</p>
+          <div className="h-10 w-10 rounded-full border-2 border-[#d2d2d7] border-t-[#0066cc] animate-spin" />
+          <p className="text-[#7a7a7a] text-xs tracking-widest uppercase font-medium">Loading secure sign in...</p>
         </div>
       </div>
     }>

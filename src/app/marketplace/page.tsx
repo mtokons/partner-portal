@@ -1,6 +1,5 @@
 import { getEffectiveUser } from "@/lib/effective-user";
-import { getProducts, getPromotions } from "@/lib/sharepoint";
-import { getEurToRate } from "@/lib/currency";
+import { getProducts } from "@/lib/sharepoint";
 import ShopClient from "./ShopClient";
 
 export const dynamic = "force-dynamic";
@@ -11,33 +10,7 @@ export const metadata = {
 };
 
 export default async function MarketplacePage() {
-  const user = await getEffectiveUser();
+  const [user, products] = await Promise.all([getEffectiveUser(), getProducts()]);
 
-  const [products, promotions, eurToBdtRate] = await Promise.all([
-    getProducts(),
-    getPromotions(),
-    getEurToRate("BDT").catch(() => 140.2),
-  ]);
-
-  // Sort products for marketplace display
-  const sorted = [...products].sort((a, b) => {
-    const oA = a.sortOrder ?? 999;
-    const oB = b.sortOrder ?? 999;
-    if (oA !== oB) return oA - oB;
-    return a.name.localeCompare(b.name);
-  });
-
-  const now = new Date();
-  const activePromos = promotions
-    .filter((p) => p.isActive && new Date(p.startDate) <= now && (!p.endDate || new Date(p.endDate) >= now))
-    .sort((a, b) => a.priority - b.priority);
-
-  return (
-    <ShopClient
-      products={sorted}
-      promotions={activePromos}
-      user={user || undefined}
-      liveEurToBdtRate={eurToBdtRate}
-    />
-  );
+  return <ShopClient products={products} user={user || undefined} />;
 }

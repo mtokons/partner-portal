@@ -15,6 +15,8 @@ import {
   advanceCandidateStatus,
   getCandidateServices,
   updateCandidateServiceStatus,
+  updateCandidateService,
+  deleteCandidateServiceById,
   deleteCandidate,
 } from "@/lib/sharepoint";
 import { canTransitionTo, formatStatusLabel } from "@/lib/engine/candidate-workflow";
@@ -257,35 +259,78 @@ export async function getCandidateOrdersAction(candidateId: string): Promise<{
 }
 
 export interface WizardCandidateInput {
-  partnerId: string;
-  workflowCategory: WorkflowCategory;
+  partnerId?: string;
+  selectedPartnerId?: string;
+  workflowCategory?: WorkflowCategory;
   candidateType?: string;
-  fullName: string;
-  dateOfBirth: string;
-  email: string;
-  phone: string;
+  fullName?: string;
+  firstName?: string;
+  lastName?: string;
+  dateOfBirth?: string;
+  email?: string;
+  phone?: string;
   address?: string;
   passportNumber?: string;
   nationalId?: string;
-  nationality: string;
-  country: string;
-  selectedServices: {
+  nationality?: string;
+  country?: string;
+  germanLevel?: string;
+  profession?: string;
+  cvFileUrl?: string;
+  personalInfo?: {
+    fullName: string;
+    dateOfBirth: string;
+    email: string;
+    phone: string;
+    address?: string;
+    passportNumber?: string;
+    nationalId?: string;
+    nationality: string;
+    country: string;
+    candidateType?: string;
+    workflowCategory: WorkflowCategory;
+  };
+  uploadedDocuments?: Array<{ documentType: string; fileUrl: string; fileName: string }>;
+  selectedServices?: {
     servicePricingId: string;
     serviceName: string;
-    packageType: "all-inclusive" | "premium-bundle" | "add-on";
+    packageType?: "all-inclusive" | "premium-bundle" | "add-on";
     basePrice: number;
     quantity: number;
     initialPaymentAmount?: number;
+    workflowCategory?: string;
   }[];
-  partnerMarginPercentage: PartnerMargin;
+  services?: {
+    servicePricingId: string;
+    serviceName: string;
+    packageType?: "all-inclusive" | "premium-bundle" | "add-on";
+    basePrice: number;
+    quantity: number;
+    initialPaymentAmount?: number;
+    workflowCategory?: string;
+  }[];
+  partnerMarginPercentage?: PartnerMargin;
+  discountType?: "percent" | "fixed";
+  discountValue?: number;
   paymentOption: "pay-now" | "pay-later";
+  paymentPlan?: "full" | "deposit" | "custom";
+  paidAmount?: number;
+  paymentNote?: string;
   paymentMethod?: string;
   paymentReference?: string;
+  paymentDate?: string;
 }
 
 export async function finalizeRegistrationAction(
   state: WizardCandidateInput
-): Promise<{ candidateId: string; submissionId: string } | { error: string }> {
+): Promise<{
+  success?: boolean;
+  candidateId?: string;
+  submissionId?: string;
+  serviceOrderId?: string;
+  paymentStatus?: string;
+  error?: string;
+}> {
   try {
     const user = await requirePermission("candidate.create");
     const roles = (user.roles || [user.role]) as string[];
@@ -293,30 +338,52 @@ export async function finalizeRegistrationAction(
     let partner = null;
     let partnerId: string;
 
+    const requestedPartnerId = state.selectedPartnerId || state.partnerId || "SCCG-DIRECT";
+
     if (isPrivileged) {
-      partnerId = state.partnerId;
+      partnerId = requestedPartnerId;
       if (partnerId !== "SCCG-DIRECT") {
         partner = await getPartnerById(partnerId);
         if (!partner || partner.status !== "active") {
-          return { error: "Selected partner is not active or does not exist" };
+          return { success: false, error: "Selected partner is not active or does not exist" };
         }
       }
     } else {
       partner = await getPartnerByEmail(user.email!);
       if (!partner || partner.status !== "active") {
-        return { error: "Active partner account not found" };
+        return { success: false, error: "Active partner account not found" };
       }
       partnerId = partner.id;
     }
 
+    const pInfo = state.personalInfo;
+    const workflowCategory = pInfo?.workflowCategory || state.workflowCategory || "Training & Language";
+    const fullName =
+      pInfo?.fullName ||
+      state.fullName ||
+      `${state.firstName || ""} ${state.lastName || ""}`.trim();
+    const dateOfBirth = pInfo?.dateOfBirth || state.dateOfBirth || "";
+    const email = pInfo?.email || state.email || "";
+    const phone = pInfo?.phone || state.phone || "";
+    const address = pInfo?.address || state.address;
+    const passportNumber = pInfo?.passportNumber || state.passportNumber;
+    const nationalId = pInfo?.nationalId || state.nationalId;
+    const nationality = pInfo?.nationality || state.nationality || "";
+    const country = pInfo?.country || state.country || nationality;
+    const candidateType = pInfo?.candidateType || state.candidateType || state.profession;
+
     const isDirectSale = partnerId === "SCCG-DIRECT";
     const partnerCode = isDirectSale ? "SCCG" : (partner?.partnerCode || "PART");
-    const marginPercentage = isPrivileged
-      ? state.partnerMarginPercentage
-      : (partner?.marginPercentage || state.partnerMarginPercentage);
+    const marginPercentage: PartnerMargin = isDirectSale
+      ? (0 as unknown as PartnerMargin)
+      : (partner?.marginPercentage ??
+          state.partnerMarginPercentage ??
+          15);
+
+    const servicesList = state.services || state.selectedServices || [];
 
     const split = calculateFinancialSplit({
-      services: state.selectedServices.map((s) => ({
+      services: servicesList.map((s) => ({
         servicePricingId: s.servicePricingId,
         serviceName: s.serviceName,
         basePrice: s.basePrice,
@@ -324,55 +391,101 @@ export async function finalizeRegistrationAction(
         initialPaymentAmount: s.initialPaymentAmount,
       })),
       partnerMarginPercentage: marginPercentage,
+      discountType: state.discountType,
+      discountValue: state.discountValue,
     });
 
-    const sccgId = await generatePartnerCandidateId(partnerCode, state.workflowCategory);
+    const sccgId = await generatePartnerCandidateId(partnerCode, workflowCategory);
     const submissionId = crypto.randomUUID();
 
+    const effectivePaidEur =
+      state.paymentOption === "pay-now"
+        ? state.paidAmount !== undefined
+          ? state.paidAmount
+          : split.depositAmount
+        : 0;
+
     const paymentStatus: CandidatePaymentStatus =
-      state.paymentOption === "pay-now" ? "deposit-paid" : "pending";
+      state.paymentOption === "pay-now" && effectivePaidEur > 0
+        ? effectivePaidEur >= split.totalServiceFee && split.totalServiceFee > 0
+          ? "fully-paid"
+          : "deposit-paid"
+        : "pending";
+
+    // Build structured notes JSON with discount & payment ledger entry
+    const notesPayload: Record<string, any> = {
+      subtotalEur: split.subtotal,
+      discountType: split.discountType,
+      discountValue: split.discountValue,
+      discountAmountEur: split.discountAmount,
+      paidAmountEur: effectivePaidEur,
+      payments:
+        state.paymentOption === "pay-now" && effectivePaidEur > 0
+          ? [
+              {
+                id: `PAY-${Date.now()}`,
+                amountEur: effectivePaidEur,
+                method: state.paymentMethod || "Bank Transfer",
+                reference: state.paymentReference || "",
+                plan: state.paymentPlan || "deposit",
+                note: state.paymentNote || "",
+                recordedAt: new Date().toISOString(),
+                recordedBy: user.email || user.id,
+              },
+            ]
+          : [],
+    };
 
     const candidate = await createCandidate({
       sccgId,
       submissionId,
       partnerId,
       partnerName: isDirectSale ? "SCCG Direct" : (partner?.company || partner?.name),
-      workflowCategory: state.workflowCategory,
-      candidateType: state.candidateType,
+      workflowCategory,
+      candidateType,
       currentStatus: "REGISTERED",
-      fullName: state.fullName,
-      dateOfBirth: state.dateOfBirth,
-      email: state.email,
-      phone: state.phone,
-      address: state.address,
-      passportNumber: state.passportNumber,
-      nationalId: state.nationalId,
-      nationality: state.nationality,
-      country: state.country,
+      fullName,
+      dateOfBirth,
+      email,
+      phone,
+      address,
+      passportNumber,
+      nationalId,
+      nationality,
+      country,
       totalServiceFee: split.totalServiceFee,
       sccgShare: split.sccgShare,
       partnerShare: split.partnerShare,
-      depositAmount: split.depositAmount,
+      depositAmount:
+        state.paymentOption === "pay-now" && effectivePaidEur > 0
+          ? effectivePaidEur
+          : split.depositAmount,
       marginPercentage,
       paymentStatus,
       paymentMethod: state.paymentMethod,
       paymentReference: state.paymentReference,
+      notes: JSON.stringify(notesPayload),
       createdBy: user.id,
       createdAt: new Date().toISOString(),
       submittedAt: new Date().toISOString(),
     });
 
+    // Distribute discount proportionally across line items if discount was applied
+    const discountRatio = split.subtotal > 0 ? split.totalServiceFee / split.subtotal : 1;
+
     // Create services
-    for (const svc of state.selectedServices) {
+    for (const svc of servicesList) {
+      const discountedUnit = Math.round(svc.basePrice * discountRatio * 100) / 100;
+      const discountedTotal = Math.round(svc.basePrice * svc.quantity * discountRatio * 100) / 100;
       await createCandidateService({
         candidateId: candidate.id,
         servicePricingId: svc.servicePricingId,
         serviceName: svc.serviceName,
-        packageType: svc.packageType,
-        workflowCategory: (svc as { workflowCategory?: string }).workflowCategory as WorkflowCategory || state.workflowCategory,
-        basePrice: svc.basePrice,
+        packageType: svc.packageType || "all-inclusive",
+        workflowCategory: (svc.workflowCategory as WorkflowCategory) || workflowCategory,
+        basePrice: discountedUnit,
         quantity: svc.quantity,
-        totalPrice: svc.basePrice * svc.quantity,
+        totalPrice: discountedTotal,
         createdAt: new Date().toISOString(),
       });
     }
@@ -383,13 +496,13 @@ export async function finalizeRegistrationAction(
     // Auto-create user account for candidate (deduplication by email)
     let tempPassword: string | undefined;
     try {
-      if (state.email) {
+      if (email) {
         const { ensureCandidateUserAccount } = await import("@/lib/candidate-user");
         const partnerDisplayName = isDirectSale ? "SCCG Career Lab Germany" : (partner?.company || partner?.name || "SCCG Partner");
         const accountResult = await ensureCandidateUserAccount({
-          email: state.email,
-          fullName: state.fullName,
-          phone: state.phone,
+          email,
+          fullName,
+          phone,
           partnerId,
           partnerName: partnerDisplayName,
           sccgId,
@@ -404,7 +517,7 @@ export async function finalizeRegistrationAction(
 
     // Send welcome email with portal login credentials to candidate
     try {
-      if (state.email) {
+      if (email) {
         const { sendEmailViaGraph, buildCandidateLoginEmail } = await import("@/lib/email");
         const partnerDisplayName = isDirectSale ? "SCCG Career Lab Germany" : (partner?.company || partner?.name || "SCCG Partner");
         const rawPortalUrl = process.env.NEXTAUTH_URL || process.env.NEXT_PUBLIC_APP_URL;
@@ -413,18 +526,18 @@ export async function finalizeRegistrationAction(
             ? rawPortalUrl.replace(/\/$/, "")
             : "https://portal.mysccg.de";
         const emailData = buildCandidateLoginEmail({
-          candidateName: state.fullName,
+          candidateName: fullName,
           sccgId,
-          email: state.email,
+          email,
           tempPassword,
           partnerName: partnerDisplayName,
-          workflowCategory: state.workflowCategory,
+          workflowCategory,
           loginUrl: `${portalUrl}/login`,
           totalServiceFee: split.totalServiceFee,
         });
         await sendEmailViaGraph({
-          to: state.email,
-          toName: state.fullName,
+          to: email,
+          toName: fullName,
           subject: emailData.subject,
           htmlBody: emailData.htmlBody,
           cc: [{ email: "info@mysccg.de", name: "SCCG" }],
@@ -439,17 +552,24 @@ export async function finalizeRegistrationAction(
     await triggerFlow("candidate-registered", {
       candidateId: candidate.id,
       sccgId,
-      fullName: state.fullName,
+      fullName,
       partnerId,
-      workflowCategory: state.workflowCategory,
+      workflowCategory,
     });
 
     revalidatePath("/partner/candidates");
     revalidatePath("/admin/candidates");
+    revalidatePath("/sccg/candidates");
 
-    return { candidateId: candidate.id, submissionId };
+    return {
+      success: true,
+      candidateId: candidate.id,
+      submissionId,
+      serviceOrderId: submissionId,
+      paymentStatus,
+    };
   } catch (err) {
-    return { error: err instanceof Error ? err.message : "Registration failed" };
+    return { success: false, error: err instanceof Error ? err.message : "Registration failed" };
   }
 }
 
@@ -726,7 +846,7 @@ export async function buyAdditionalServicesAction(
     basePrice: number;
     quantity: number;
   }[]
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; orderId?: string; error?: string }> {
   try {
     const user = await requirePermission("candidate.create");
     const roles = (user.roles || [user.role]) as string[];
@@ -1022,46 +1142,94 @@ export async function updateCandidateFinanceAction(
  * Add a new service order to an EXISTING candidate (no duplicate candidate creation).
  * This is the "Register a Service" flow for existing candidates.
  */
+export interface AddServiceOrderPayload {
+  candidateId?: string;
+  workflowCategory: WorkflowCategory;
+  selectedServices?: {
+    servicePricingId: string;
+    serviceName: string;
+    packageType?: "all-inclusive" | "premium-bundle" | "add-on";
+    basePrice: number;
+    quantity: number;
+    initialPaymentAmount?: number;
+    workflowCategory?: string;
+  }[];
+  services?: {
+    servicePricingId: string;
+    serviceName: string;
+    packageType?: "all-inclusive" | "premium-bundle" | "add-on";
+    basePrice: number;
+    quantity: number;
+    initialPaymentAmount?: number;
+    workflowCategory?: string;
+  }[];
+  partnerMarginPercentage?: PartnerMargin;
+  discountType?: "percent" | "fixed";
+  discountValue?: number;
+  paymentOption: "pay-now" | "pay-later";
+  paymentPlan?: "full" | "deposit" | "custom";
+  paidAmount?: number;
+  paymentNote?: string;
+  paymentMethod?: string;
+  paymentReference?: string;
+  paymentDate?: string;
+  selectedPartnerId?: string;
+  personalInfoUpdates?: Partial<{
+    fullName: string;
+    email: string;
+    phone: string;
+    address: string;
+    nationality: string;
+    country: string;
+    passportNumber: string;
+    nationalId: string;
+  }>;
+}
+
 export async function addServiceOrderAction(
-  candidateId: string,
-  input: {
-    workflowCategory: WorkflowCategory;
-    selectedServices: {
-      servicePricingId: string;
-      serviceName: string;
-      packageType: "all-inclusive" | "premium-bundle" | "add-on";
-      basePrice: number;
-      quantity: number;
-      initialPaymentAmount?: number;
-      workflowCategory?: string;
-    }[];
-    partnerMarginPercentage: PartnerMargin;
-    paymentOption: "pay-now" | "pay-later";
-    paymentMethod?: string;
-    paymentReference?: string;
-    personalInfoUpdates?: Partial<{
-      fullName: string;
-      email: string;
-      phone: string;
-      address: string;
-      nationality: string;
-      country: string;
-      passportNumber: string;
-      nationalId: string;
-    }>;
-  }
-): Promise<{ candidateId: string; submissionId: string } | { error: string }> {
+  candidateIdOrInput: string | AddServiceOrderPayload,
+  maybeInput?: AddServiceOrderPayload
+): Promise<{
+  success?: boolean;
+  candidateId?: string;
+  submissionId?: string;
+  serviceOrderId?: string;
+  paymentStatus?: string;
+  error?: string;
+}> {
   try {
+    const candidateId =
+      typeof candidateIdOrInput === "string"
+        ? candidateIdOrInput
+        : candidateIdOrInput.candidateId || "";
+    const input: AddServiceOrderPayload =
+      typeof candidateIdOrInput === "string"
+        ? (maybeInput as AddServiceOrderPayload)
+        : candidateIdOrInput;
+
+    if (!candidateId) {
+      return { success: false, error: "Candidate ID is required" };
+    }
+
     const user = await requirePermission("candidate.create");
-    const partner = await getPartnerByEmail(user.email!);
-    if (!partner) return { error: "Partner not found" };
+    const roles = (user.roles || [user.role]) as string[];
+    const isPrivileged = isAdminEquivalent(roles);
 
     const candidate = await getCandidateById(candidateId);
-    if (!candidate) return { error: "Candidate not found" };
+    if (!candidate) return { success: false, error: "Candidate not found" };
 
-    const roles = (user.roles || [user.role]) as string[];
-    if (!isAdminEquivalent(roles) && candidate.partnerId !== partner.id) {
-      return { error: "Unauthorized" };
+    let partner = null;
+    if (!isPrivileged) {
+      partner = await getPartnerByEmail(user.email!);
+      if (!partner) return { success: false, error: "Partner not found" };
+      if (candidate.partnerId !== partner.id) {
+        return { success: false, error: "Unauthorized" };
+      }
+    } else {
+      const targetPartnerId = input.selectedPartnerId || candidate.partnerId;
+      if (targetPartnerId && targetPartnerId !== "SCCG-DIRECT") {
+        partner = await getPartnerById(targetPartnerId);
+      }
     }
 
     // Optionally update personal info if changed
@@ -1069,50 +1237,139 @@ export async function addServiceOrderAction(
       await updateCandidate(candidateId, input.personalInfoUpdates);
     }
 
+    const isDirectSale =
+      input.selectedPartnerId === "SCCG-DIRECT" ||
+      (!partner && candidate.partnerId === "SCCG-DIRECT");
+
+    const effectiveMargin: PartnerMargin = isDirectSale
+      ? (0 as unknown as PartnerMargin)
+      : (partner?.marginPercentage ??
+          input.partnerMarginPercentage ??
+          candidate.marginPercentage ??
+          15);
+
+    const servicesList = input.services || input.selectedServices || [];
+
     const split = calculateFinancialSplit({
-      services: input.selectedServices.map((s) => ({
+      services: servicesList.map((s) => ({
         servicePricingId: s.servicePricingId,
         serviceName: s.serviceName,
         basePrice: s.basePrice,
         quantity: s.quantity,
         initialPaymentAmount: s.initialPaymentAmount,
       })),
-      partnerMarginPercentage: input.partnerMarginPercentage,
+      partnerMarginPercentage: effectiveMargin,
+      discountType: input.discountType,
+      discountValue: input.discountValue,
     });
 
     const submissionId = crypto.randomUUID();
+    const discountRatio = split.subtotal > 0 ? split.totalServiceFee / split.subtotal : 1;
 
-    // Create new service records with workflowCategory
-    for (const svc of input.selectedServices) {
+    // Create new service records with workflowCategory and discounted price
+    for (const svc of servicesList) {
+      const discountedUnit = Math.round(svc.basePrice * discountRatio * 100) / 100;
+      const discountedTotal = Math.round(svc.basePrice * svc.quantity * discountRatio * 100) / 100;
       await createCandidateService({
         candidateId,
         servicePricingId: svc.servicePricingId,
         serviceName: svc.serviceName,
-        packageType: svc.packageType,
+        packageType: svc.packageType || "all-inclusive",
         workflowCategory: (svc.workflowCategory as WorkflowCategory) || input.workflowCategory,
-        basePrice: svc.basePrice,
+        basePrice: discountedUnit,
         quantity: svc.quantity,
-        totalPrice: svc.basePrice * svc.quantity,
+        totalPrice: discountedTotal,
         createdAt: new Date().toISOString(),
       });
     }
 
-    // Update candidate totals (add new amounts to existing)
+    const newTotalFee = Math.round(((candidate.totalServiceFee || 0) + split.totalServiceFee) * 100) / 100;
+    const newSccgShare = Math.round(((candidate.sccgShare || 0) + split.sccgShare) * 100) / 100;
+    const newPartnerShare = Math.round(((candidate.partnerShare || 0) + split.partnerShare) * 100) / 100;
+
+    const effectivePaidNow =
+      input.paymentOption === "pay-now"
+        ? input.paidAmount !== undefined
+          ? input.paidAmount
+          : split.depositAmount
+        : 0;
+
+    const newDepositAmount =
+      input.paymentOption === "pay-now" && effectivePaidNow > 0
+        ? Math.round(((candidate.depositAmount || 0) + effectivePaidNow) * 100) / 100
+        : Math.round(((candidate.depositAmount || 0) + split.depositAmount) * 100) / 100;
+
+    // Update notes JSON with discount and payment history
+    let notesObj: Record<string, any> = {};
+    try {
+      if (candidate.notes && candidate.notes.trim().startsWith("{")) {
+        notesObj = JSON.parse(candidate.notes);
+      } else if (candidate.notes) {
+        notesObj = { customNotes: candidate.notes };
+      }
+    } catch {
+      notesObj = { customNotes: candidate.notes || "" };
+    }
+
+    const prevPaid = Number(notesObj.paidAmountEur ?? 0);
+    const cumulativePaid = Math.round((prevPaid + effectivePaidNow) * 100) / 100;
+    notesObj.paidAmountEur = cumulativePaid;
+
+    if (split.discountAmount > 0) {
+      notesObj.discountAmountEur = Math.round(((Number(notesObj.discountAmountEur) || 0) + split.discountAmount) * 100) / 100;
+      notesObj.lastDiscount = {
+        type: split.discountType,
+        value: split.discountValue,
+        amountEur: split.discountAmount,
+        appliedAt: new Date().toISOString(),
+      };
+    }
+
+    if (input.paymentOption === "pay-now" && effectivePaidNow > 0) {
+      const existingPayments = Array.isArray(notesObj.payments) ? notesObj.payments : [];
+      existingPayments.push({
+        id: `PAY-${Date.now()}`,
+        amountEur: effectivePaidNow,
+        method: input.paymentMethod || "Bank Transfer",
+        reference: input.paymentReference || "",
+        plan: input.paymentPlan || "deposit",
+        note: input.paymentNote || "",
+        recordedAt: new Date().toISOString(),
+        recordedBy: user.email || user.id,
+      });
+      notesObj.payments = existingPayments;
+    }
+
+    let nextPaymentStatus: CandidatePaymentStatus = candidate.paymentStatus || "pending";
+    if (input.paymentOption === "pay-now" && effectivePaidNow > 0) {
+      nextPaymentStatus =
+        cumulativePaid >= newTotalFee && newTotalFee > 0 ? "fully-paid" : "deposit-paid";
+    }
+
+    // Update candidate totals and payment fields
     await updateCandidate(candidateId, {
-      totalServiceFee: (candidate.totalServiceFee || 0) + split.totalServiceFee,
-      sccgShare: (candidate.sccgShare || 0) + split.sccgShare,
-      partnerShare: (candidate.partnerShare || 0) + split.partnerShare,
-      depositAmount: (candidate.depositAmount || 0) + split.depositAmount,
+      totalServiceFee: newTotalFee,
+      sccgShare: newSccgShare,
+      partnerShare: newPartnerShare,
+      depositAmount: newDepositAmount,
+      paymentStatus: nextPaymentStatus,
+      ...(input.paymentOption === "pay-now" && input.paymentMethod
+        ? {
+            paymentMethod: input.paymentMethod,
+            paymentReference: input.paymentReference,
+          }
+        : {}),
+      notes: JSON.stringify(notesObj),
     });
 
     // Fire webhook
-    await triggerFlow("candidate-service-added", {
+    await triggerFlow("candidate-registered", {
       candidateId,
       sccgId: candidate.sccgId,
       fullName: candidate.fullName,
-      partnerId: partner.id,
+      partnerId: partner?.id || candidate.partnerId || "SCCG-DIRECT",
       workflowCategory: input.workflowCategory,
-      newServicesCount: input.selectedServices.length,
+      newServicesCount: servicesList.length,
     });
 
     // Notify the candidate by email that new service(s) were added
@@ -1125,18 +1382,19 @@ export async function addServiceOrderAction(
           rawPortalUrl && !rawPortalUrl.includes("localhost") && !rawPortalUrl.includes("127.0.0.1")
             ? rawPortalUrl.replace(/\/$/, "")
             : "https://portal.mysccg.de";
-        const partnerDisplayName = partner.company || partner.name || "SCCG Partner";
+        const partnerDisplayName =
+          partner?.company || partner?.name || candidate.partnerName || "SCCG Career Lab Germany";
         const emailData = buildServiceAddedEmail({
           candidateName: input.personalInfoUpdates?.fullName || candidate.fullName,
           sccgId: candidate.sccgId,
           partnerName: partnerDisplayName,
-          services: input.selectedServices.map((s) => ({
+          services: servicesList.map((s) => ({
             serviceName: s.serviceName,
             quantity: s.quantity,
-            totalPrice: s.basePrice * s.quantity,
+            totalPrice: Math.round(s.basePrice * s.quantity * discountRatio * 100) / 100,
           })),
           addedAmount: split.totalServiceFee,
-          newTotal: (candidate.totalServiceFee || 0) + split.totalServiceFee,
+          newTotal: newTotalFee,
           loginUrl: `${portalUrl}/login`,
         });
         await sendEmailViaGraph({
@@ -1151,11 +1409,19 @@ export async function addServiceOrderAction(
     }
 
     revalidatePath(`/partner/candidates/${candidateId}`);
+    revalidatePath(`/sccg/candidates/${candidateId}`);
     revalidatePath("/partner/candidates");
+    revalidatePath("/sccg/candidates");
 
-    return { candidateId, submissionId };
+    return {
+      success: true,
+      candidateId,
+      submissionId,
+      serviceOrderId: submissionId,
+      paymentStatus: nextPaymentStatus,
+    };
   } catch (err) {
-    return { error: err instanceof Error ? err.message : "Failed to add service order" };
+    return { success: false, error: err instanceof Error ? err.message : "Failed to add service order" };
   }
 }
 
@@ -1281,10 +1547,132 @@ export async function recordPaymentAction(data: {
     });
 
     revalidatePath(`/partner/candidates/${data.candidateId}`);
+    revalidatePath(`/sccg/candidates/${data.candidateId}`);
     revalidatePath("/partner/candidates");
+    revalidatePath("/sccg/candidates");
 
     return { newPaidAmount, newPaymentStatus };
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Payment recording failed" };
+  }
+}
+
+async function recalculateCandidateFinancialsFromServices(candidateId: string, candidate: Candidate) {
+  const remainingServices = await getCandidateServices(candidateId);
+  const effectiveMargin = (candidate.marginPercentage || 15) as PartnerMargin;
+
+  // Use each service's totalPrice directly so any service-level discounts/custom edits are preserved
+  const totalServiceFee =
+    Math.round(remainingServices.reduce((sum, s) => sum + (Number(s.totalPrice) || 0), 0) * 100) / 100;
+  const partnerShare = Math.round(totalServiceFee * (effectiveMargin / 100) * 100) / 100;
+  const sccgShare = Math.round((totalServiceFee - partnerShare) * 100) / 100;
+  const depositAmount = Math.round(totalServiceFee * 0.5 * 100) / 100;
+
+  let paidAmountEur = 0;
+  try {
+    if (candidate.notes?.trim().startsWith("{")) {
+      const notesObj = JSON.parse(candidate.notes);
+      paidAmountEur = Number(notesObj.paidAmountEur) || 0;
+    }
+  } catch {
+    // ignore
+  }
+
+  let paymentStatus: CandidatePaymentStatus = "pending";
+  if (totalServiceFee > 0 && paidAmountEur >= totalServiceFee) {
+    paymentStatus = "fully-paid";
+  } else if (paidAmountEur > 0) {
+    paymentStatus = "deposit-paid";
+  }
+
+  await updateCandidate(candidateId, {
+    totalServiceFee,
+    partnerShare,
+    sccgShare,
+    depositAmount,
+    paymentStatus,
+  });
+
+  revalidatePath(`/partner/candidates/${candidateId}`);
+  revalidatePath(`/sccg/candidates/${candidateId}`);
+  revalidatePath(`/admin/candidates/${candidateId}`);
+  revalidatePath("/partner/candidates");
+  revalidatePath("/sccg/candidates");
+}
+
+export async function updateRegisteredServiceAction(data: {
+  candidateId: string;
+  serviceId: string;
+  serviceName: string;
+  packageType: "all-inclusive" | "premium-bundle" | "add-on";
+  workflowCategory?: WorkflowCategory;
+  quantity: number;
+  basePrice: number;
+  totalPrice?: number;
+}): Promise<{ success: boolean; error?: string }> {
+  try {
+    const user = await requirePermission("candidate.create");
+    const candidate = await getCandidateById(data.candidateId);
+    if (!candidate) return { success: false, error: "Candidate not found" };
+
+    const roles = (user.roles || [user.role]) as string[];
+    if (!isAdminEquivalent(roles)) {
+      const partner = await getPartnerByEmail(user.email!);
+      if (!partner || candidate.partnerId !== partner.id) {
+        return { success: false, error: "Unauthorized" };
+      }
+    }
+
+    const qty = Math.max(1, Number(data.quantity) || 1);
+    const base = Math.max(0, Number(data.basePrice) || 0);
+    const total =
+      data.totalPrice !== undefined && !isNaN(Number(data.totalPrice))
+        ? Math.max(0, Math.round(Number(data.totalPrice) * 100) / 100)
+        : Math.round(base * qty * 100) / 100;
+
+    await updateCandidateService(data.serviceId, {
+      serviceName: data.serviceName.trim(),
+      packageType: data.packageType,
+      workflowCategory: data.workflowCategory,
+      quantity: qty,
+      basePrice: base,
+      totalPrice: total,
+    });
+
+    await recalculateCandidateFinancialsFromServices(data.candidateId, candidate);
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Failed to update service",
+    };
+  }
+}
+
+export async function deleteRegisteredServiceAction(
+  candidateId: string,
+  serviceId: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const user = await requirePermission("candidate.create");
+    const candidate = await getCandidateById(candidateId);
+    if (!candidate) return { success: false, error: "Candidate not found" };
+
+    const roles = (user.roles || [user.role]) as string[];
+    if (!isAdminEquivalent(roles)) {
+      const partner = await getPartnerByEmail(user.email!);
+      if (!partner || candidate.partnerId !== partner.id) {
+        return { success: false, error: "Unauthorized" };
+      }
+    }
+
+    await deleteCandidateServiceById(serviceId);
+    await recalculateCandidateFinancialsFromServices(candidateId, candidate);
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Failed to delete service",
+    };
   }
 }

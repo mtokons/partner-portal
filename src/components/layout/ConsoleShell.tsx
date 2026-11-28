@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import DynamicSidebar from "@/components/layout/DynamicSidebar";
 import Header from "@/components/layout/Header";
@@ -239,13 +239,14 @@ export default function ConsoleShell({
 }: ConsoleShellProps) {
   const pathname = usePathname();
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [previewConsole, setPreviewConsole] = useState<ConsoleType | null>(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("sccg_preview_console");
-      if (saved) return saved as ConsoleType;
+  const [previewConsole, setPreviewConsole] = useState<ConsoleType | null>(null);
+
+  useEffect(() => {
+    const saved = localStorage.getItem("sccg_preview_console");
+    if (saved) {
+      setPreviewConsole(saved as ConsoleType);
     }
-    return null;
-  });
+  }, []);
 
   const handleSwitchConsole = (c: ConsoleType | null) => {
     setPreviewConsole(c);

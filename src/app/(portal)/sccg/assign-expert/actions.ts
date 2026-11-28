@@ -6,6 +6,8 @@ import { Repository } from "@/lib/repository";
 import { sendEmailViaGraph } from "@/lib/email";
 import { writeAuditLog } from "@/lib/audit-log";
 import { getCandidates, getCandidateServices, createNotification } from "@/lib/sharepoint";
+import { normalizeCandidateType } from "@/lib/session-templates-shared";
+import { formatDualIsoDateTime } from "@/lib/session-booking-shared";
 import type { CustomerPackage, Expert, Session } from "@/types";
 
 export interface AssignExpertPackageRow extends CustomerPackage {
@@ -149,7 +151,8 @@ export async function updateSessionScheduleAction(input: {
       status: input.status || (input.scheduledAt ? "scheduled" : undefined),
     });
     if (input.scheduledAt) {
-      await createNotification({ userId: session.customerId, userType: "customer", type: "session_scheduled", title: "Session scheduled", message: `Your session #${session.sessionNumber} is scheduled for ${new Date(input.scheduledAt).toLocaleString("en-GB")}.`, read: false, relatedId: session.id, createdAt: new Date().toISOString() });
+      const dual = formatDualIsoDateTime(input.scheduledAt, session.durationMinutes || 60);
+      await createNotification({ userId: session.customerId, userType: "customer", type: "session_scheduled", title: "Session scheduled", message: `Your session #${session.sessionNumber} is scheduled for ${dual.combined}.`, read: false, relatedId: session.id, createdAt: new Date().toISOString() });
     }
     return { success: true };
   } catch (err: any) {
@@ -173,9 +176,10 @@ export async function sendMeetingLinkAction(sessionId: string): Promise<{ succes
       return { success: false, error: "Candidate/Customer email address not found" };
     }
 
-    const when = session.scheduledAt ? new Date(session.scheduledAt).toLocaleString("en-GB") : "TBD";
+    const dual = session.scheduledAt ? formatDualIsoDateTime(session.scheduledAt, session.durationMinutes || 60) : null;
+    const when = dual ? dual.combined : "TBD";
     const subject = `Your session #${session.sessionNumber} meeting link`;
-    const htmlBody = `<p>Hi ${customer.name},</p><p>Your session #${session.sessionNumber}${session.expertName ? ` with ${session.expertName}` : ""} is scheduled for <strong>${when}</strong>.</p><p>Join here: <a href="${session.meetingUrl}">${session.meetingUrl}</a></p>`;
+    const htmlBody = `<p>Hi ${customer.name},</p><p>Your session #${session.sessionNumber}${session.expertName ? ` with ${session.expertName}` : ""} is scheduled for:</p>${dual ? `<p><strong>🇧🇩 Bangladesh Time:</strong> ${dual.dhakaLine}<br/><strong>🇩🇪 German Time:</strong> ${dual.berlinLine}</p>` : `<p><strong>${when}</strong></p>`}<p>Join here: <a href="${session.meetingUrl}">${session.meetingUrl}</a></p>`;
 
     await sendEmailViaGraph({
       to: customer.email,
@@ -247,12 +251,7 @@ export async function assignSessionAction(formData: FormData): Promise<{
     }
     if (!candidate) return { success: false, error: "Candidate not found" };
 
-    let candidateTypeMap = categoryFromForm || "Student Visa";
-    if (!categoryFromForm) {
-      if (candidate.workflowCategory === "ausbildung") candidateTypeMap = "Ausbildung";
-      else if (candidate.workflowCategory === "opportunity-card") candidateTypeMap = "Employment";
-      else if (candidate.workflowCategory?.toLowerCase().includes("training") || candidate.workflowCategory?.toLowerCase().includes("language")) candidateTypeMap = "Training & Language";
-    }
+    const candidateTypeMap = categoryFromForm || normalizeCandidateType(candidate.workflowCategory);
 
     let session: Session | null = null;
     if (sessionId && sessionId !== "0" && !sessionId.startsWith("temp-")) {

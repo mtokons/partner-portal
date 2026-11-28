@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { 
-  CheckCircle2, Package, FileText, ArrowRight, 
+  CheckCircle2, Package, FileText, ArrowRight, Calendar,
   ShoppingBag, Mail, Share2, Printer, 
   Clock, ShieldCheck, Check, Building2, User, Globe, Phone, ExternalLink, RefreshCw
 } from "lucide-react";
@@ -63,6 +63,19 @@ function SuccessContent() {
   };
 
   const totalAmount = orderData?.order?.totalAmount || 0;
+  const pipelineSteps: Array<{ title: string; note: string; state: "done" | "active" | "upcoming" }> = isPayLater
+    ? [
+        { title: "Order Placed", note: `Order #${orderNumber} reserved. Nothing due today.`, state: "done" },
+        { title: "Representative Contact", note: "We contact you to confirm your package and schedule.", state: "active" },
+        { title: "Invoice & Payment", note: "You receive an invoice and pay when ready.", state: "upcoming" },
+        { title: "Portal Activation", note: "Course dossier and portal access.", state: "upcoming" },
+      ]
+    : [
+        { title: "Order Placed", note: `Order #${orderNumber} submitted.`, state: "done" },
+        { title: "Reference Logged", note: `Channel: ${method.toUpperCase()}`, state: "done" },
+        { title: "Payment Verification", note: "Matching with bank & PayPal records.", state: "active" },
+        { title: "Portal Activation", note: "Credentials & Course Dossier.", state: "upcoming" },
+      ];
   const clientName = orderData?.order?.clientName || "Direct Client";
   const clientEmail = orderData?.order?.clientEmail || "";
   const createdAtFormatted = orderData?.order?.createdAt 
@@ -217,46 +230,29 @@ function SuccessContent() {
                   Order Fulfillment &amp; Verification Pipeline
                 </h4>
                 <Badge variant="outline" className="text-[10px] font-bold text-amber-700 bg-amber-50 border-amber-200">
-                  Step 3 of 4 Active
+                  {isPayLater ? "Step 2 of 4 Active" : "Step 3 of 4 Active"}
                 </Badge>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                {/* Step 1 */}
-                <div className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/60 space-y-1">
-                  <div className="flex items-center justify-between text-emerald-800 font-extrabold text-xs">
-                    <span>1. Order Placed</span>
-                    <Check className="w-4 h-4 text-emerald-600" />
+                {pipelineSteps.map((step, idx) => (
+                  <div
+                    key={step.title}
+                    className={
+                      step.state === "done"
+                        ? "p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/60 space-y-1"
+                        : step.state === "active"
+                        ? "p-3.5 rounded-xl border-2 border-amber-400 bg-amber-50 space-y-1 shadow-xs animate-pulse"
+                        : "p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-1 opacity-70"
+                    }
+                  >
+                    <div className={`flex items-center justify-between font-extrabold text-xs ${step.state === "done" ? "text-emerald-800" : step.state === "active" ? "text-amber-900" : "text-slate-500"}`}>
+                      <span>{idx + 1}. {step.title}</span>
+                      {step.state === "done" ? <Check className="w-4 h-4 text-emerald-600" /> : step.state === "active" ? <Clock className="w-4 h-4 text-amber-600" /> : <span className="text-[10px] text-slate-400">Upcoming</span>}
+                    </div>
+                    <p className={`text-[11px] ${step.state === "done" ? "text-emerald-700" : step.state === "active" ? "text-amber-800 font-medium" : "text-slate-500"}`}>{step.note}</p>
                   </div>
-                  <p className="text-[11px] text-emerald-700">Order #{orderNumber} submitted.</p>
-                </div>
-
-                {/* Step 2 */}
-                <div className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/60 space-y-1">
-                  <div className="flex items-center justify-between text-emerald-800 font-extrabold text-xs">
-                    <span>2. Reference Logged</span>
-                    <Check className="w-4 h-4 text-emerald-600" />
-                  </div>
-                  <p className="text-[11px] text-emerald-700">Channel: {method.toUpperCase()}</p>
-                </div>
-
-                {/* Step 3 */}
-                <div className="p-3.5 rounded-xl border-2 border-amber-400 bg-amber-50 space-y-1 shadow-xs animate-pulse">
-                  <div className="flex items-center justify-between text-amber-900 font-extrabold text-xs">
-                    <span>3. Payment Verification</span>
-                    <Clock className="w-4 h-4 text-amber-600" />
-                  </div>
-                  <p className="text-[11px] text-amber-800 font-medium">Matching with bank &amp; PayPal records.</p>
-                </div>
-
-                {/* Step 4 */}
-                <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-1 opacity-70">
-                  <div className="flex items-center justify-between text-slate-500 font-extrabold text-xs">
-                    <span>4. Portal Activation</span>
-                    <span className="text-[10px] text-slate-400">Upcoming</span>
-                  </div>
-                  <p className="text-[11px] text-slate-500">Credentials &amp; Course Dossier.</p>
-                </div>
+                ))}
               </div>
             </div>
 
@@ -327,6 +323,27 @@ function SuccessContent() {
                   </tfoot>
                 </table>
               </div>
+            </div>
+
+            {/* First consultation slot */}
+            <div className="p-5 rounded-2xl bg-gradient-to-r from-[#0F4C81] to-[#14306B] text-white flex flex-col sm:flex-row items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="h-11 w-11 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                  <Calendar className="h-5 w-5" />
+                </div>
+                <div>
+                  <p className="font-extrabold text-sm">Book your first consultation slot</p>
+                  <p className="text-[11px] text-blue-100 mt-0.5 max-w-md">
+                    Pick a date and time for your first session now. Your details are already filled in.
+                  </p>
+                </div>
+              </div>
+              <Link href="/book" className="shrink-0">
+                <Button size="sm" className="bg-amber-400 hover:bg-amber-300 text-slate-900 font-bold text-xs rounded-xl px-4">
+                  Choose a time slot
+                  <ArrowRight className="w-3.5 h-3.5 ml-1.5" />
+                </Button>
+              </Link>
             </div>
 
             {/* Client Portal Access Reassurance */}

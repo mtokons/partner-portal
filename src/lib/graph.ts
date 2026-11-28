@@ -228,6 +228,53 @@ export async function uploadDriveFile(path: string, content: Buffer, contentType
     .put(content);
 }
 
+/** Create each folder in a drive path if it does not already exist. */
+export async function ensureDriveFolder(path: string): Promise<void> {
+  const clean = sanitizeDrivePath(path);
+  const segments = clean.split("/").filter(Boolean);
+  if (segments.length === 0) return;
+
+  const client = await getGraphClient();
+  const siteId = await resolveSiteId();
+  let currentPath = "";
+
+  for (const segment of segments) {
+    const nextPath = currentPath ? `${currentPath}/${segment}` : segment;
+    try {
+      await client.api(`/sites/${siteId}/drive/root:/${nextPath}`).get();
+    } catch (err) {
+      const error = err as { statusCode?: number; code?: string };
+      if (error.statusCode !== 404 && error.code !== "itemNotFound") throw err;
+
+      const childrenApi = currentPath
+        ? `/sites/${siteId}/drive/root:/${currentPath}:/children`
+        : `/sites/${siteId}/drive/root/children`;
+      try {
+        await client.api(childrenApi).post({
+          name: segment,
+          folder: {},
+          "@microsoft.graph.conflictBehavior": "fail",
+        });
+      } catch (createErr) {
+        const createError = createErr as { statusCode?: number; code?: string };
+        if (createError.statusCode !== 409 && createError.code !== "nameAlreadyExists") throw createErr;
+      }
+    }
+    currentPath = nextPath;
+  }
+}
+
+/** Rename a drive item by ID, preserving its parent folder. */
+export async function renameDriveItem(itemId: string, name: string): Promise<DriveItem> {
+  const safeName = sanitizeDrivePath(name);
+  if (!itemId || itemId.length > 500 || !safeName || safeName.includes("/")) {
+    throw new Error("Invalid drive item rename");
+  }
+  const client = await getGraphClient();
+  const siteId = await resolveSiteId();
+  return client.api(`/sites/${siteId}/drive/items/${itemId}`).patch({ name: safeName });
+}
+
 /**
  * Overwrite an existing drive file's content addressed by its item ID.
  * Addressing by ID (instead of by path) is immune to filename encoding issues
@@ -302,23 +349,24 @@ export async function deleteDriveItem(path: string): Promise<boolean> {
 }
 
 /**
- * Generate a Microsoft Teams online meeting (1 hour fixed duration).
+ * Generate a Microsoft Teams online meeting (default 1 hour).
  * @param organizerEmail The user principal name (email) of the organizer (defaults to portal@mysccg.de).
  * @param subject The title of the meeting.
  * @param startDateTime The start time (ISO 8601 or datetime-local string).
  * @param attendees Optional list of attendees for calendar invite creation.
- * @returns The meeting details containing joinWebUrl, startDateTime, and endDateTime.
+ * @returns The meeting details; `calendarEvent` is true when an Outlook calendar invite was created.
  */
 export async function createMsTeamsMeeting(
   organizerEmail: string = "portal@mysccg.de",
   subject: string,
   startDateTime: string,
-  attendees: Array<{ email: string; name?: string }> = []
-): Promise<{ joinWebUrl: string; id: string; startDateTime: string; endDateTime: string }> {
+  attendees: Array<{ email: string; name?: string }> = [],
+  options: { durationMinutes?: number; bodyHtml?: string } = {}
+): Promise<{ joinWebUrl: string; id: string; startDateTime: string; endDateTime: string; calendarEvent?: boolean }> {
   const primaryOrganizer = organizerEmail || "portal@mysccg.de";
   const parsedStart = new Date(startDateTime);
   const start = Number.isNaN(parsedStart.getTime()) ? new Date() : parsedStart;
-  const end = new Date(start.getTime() + 60 * 60 * 1000); // Fixed 1 hour duration
+  const end = new Date(start.getTime() + (options.durationMinutes ?? 60) * 60 * 1000);
 
   try {
     const client = await getGraphClient();
@@ -346,6 +394,10 @@ export async function createMsTeamsMeeting(
         onlineMeetingProvider: "teamsForBusiness"
       };
 
+      if (options.bodyHtml) {
+        eventPayload.body = { contentType: "HTML", content: options.bodyHtml };
+      }
+
       if (attendeePayload.length > 0) {
         eventPayload.attendees = attendeePayload;
       }
@@ -361,6 +413,7 @@ export async function createMsTeamsMeeting(
           id: eventRes.id || `teams-${Date.now()}`,
           startDateTime: start.toISOString(),
           endDateTime: end.toISOString(),
+          calendarEvent: true,
         };
       }
     } catch (eventErr: any) {

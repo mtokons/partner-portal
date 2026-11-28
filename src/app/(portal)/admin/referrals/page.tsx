@@ -1,3 +1,6 @@
-import ReferralsPage from "@/app/(shared)/referrals/page";
+import SccgReferralsPage from "@/app/(portal)/sccg/referrals/page";
 
-export default ReferralsPage;
+export const dynamic = "force-dynamic";
+
+export default SccgReferralsPage;
+

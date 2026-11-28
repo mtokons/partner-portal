@@ -1,15 +1,13 @@
 import { getEffectiveSession } from "@/lib/effective-user";
 import { redirect } from "next/navigation";
 import type { Expert, ExpertPayment, SessionUser } from "@/types";
-import { getExpertPayments, getExpertById, getExpertByEmail, getSessionsByExpert, createExpert } from "@/lib/sharepoint";
+import { getExpertPayments, getExpertById, getExpertByEmail, getSessionsByExpert, createExpert, DEFAULT_SESSION_RATE_BDT } from "@/lib/sharepoint";
 import { getWithdrawalRequests } from "@/lib/withdrawals";
 import { loadRate } from "@/lib/serverCurrency";
 import { getAdminFirestore } from "@/lib/firebase-admin";
 import PaymentsClient from "./PaymentsClient";
 
 export const dynamic = "force-dynamic";
-
-const HONORARIUM_PER_SESSION_BDT = 2000;
 
 export default async function ExpertPaymentsPage() {
   const session = await getEffectiveSession();
@@ -39,7 +37,7 @@ export default async function ExpertPaymentsPage() {
       status: "active",
       rating: 5,
       totalSessionsCompleted: 0,
-      ratePerSession: HONORARIUM_PER_SESSION_BDT,
+      ratePerSession: 0,
       createdAt: new Date().toISOString(),
     };
     try {
@@ -48,6 +46,8 @@ export default async function ExpertPaymentsPage() {
       expert = fallbackExpert;
     }
   }
+
+  const HONORARIUM_PER_SESSION_BDT = expert.sessionRateBdt || DEFAULT_SESSION_RATE_BDT;
 
   const candidateIds = Array.from(new Set([user.id, user.expertId, expert.id].filter(Boolean) as string[]));
 
@@ -63,7 +63,7 @@ export default async function ExpertPaymentsPage() {
     }
   }
 
-  // Synthesize 2,000 BDT honorarium records for any completed sessions that do not have an explicit ExpertPayments record
+  // Synthesize honorarium records (at the expert's current rate) for completed sessions without an ExpertPayments record
   const recordedSessionIds = new Set(Array.from(paymentMap.values()).map((p) => String(p.sessionId)));
   const completedSessions = sessions.filter((s) => s.status === "completed");
 
@@ -89,7 +89,7 @@ export default async function ExpertPaymentsPage() {
     }
   }
 
-  // Normalize any existing session payment records to show 2,000 BDT honorarium if currency/amount was unset or 0
+  // Fall back to the expert's rate when a recorded payment has no amount
   const allPayments = Array.from(paymentMap.values())
     .map((p) => ({
       ...p,
@@ -114,6 +114,7 @@ export default async function ExpertPaymentsPage() {
       allSessions={sessions}
       withdrawalRequests={withdrawalRequests}
       rate={rate || 1}
+      honorariumRateBdt={HONORARIUM_PER_SESSION_BDT}
     />
   );
 }

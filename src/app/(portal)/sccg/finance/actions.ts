@@ -5,7 +5,20 @@ import { requireSccgAdmin } from "@/lib/admin-guard";
 import { writeAuditLog } from "@/lib/audit-log";
 import { Repository } from "@/lib/repository";
 import { getWithdrawalRequests, updateWithdrawalRequestStatus } from "@/lib/withdrawals";
-import { createExpense, createNotification, createTransaction, getCandidates, getCustomers, getExpenses, getFinancials, getPartners, getTransactions } from "@/lib/sharepoint";
+import {
+  createExpense,
+  createNotification,
+  createSccgExpenseRecord,
+  createSccgIncomeRecord,
+  createTransaction,
+  getCandidates,
+  getCustomers,
+  getExpenses,
+  getFinancials,
+  getPartners,
+  getTransactions,
+  type SccgCustodianKey,
+} from "@/lib/sharepoint";
 import type { ExpertPayment, Transaction, WithdrawalRequest, WithdrawalStatus } from "@/types";
 
 export interface FinanceSummary {
@@ -269,53 +282,156 @@ export async function fetchPartnerPerformanceAction(): Promise<{ success: boolea
 export async function createSccgExpenseAction(formData: FormData): Promise<void> {
   const user = await requirePermission("payment.record");
   const category = String(formData.get("category") || "").trim();
+  const subCategory = String(formData.get("subCategory") || "").trim();
   const description = String(formData.get("description") || "").trim();
-  const amount = Number(formData.get("amount"));
+  const rawAmountEur = Number(formData.get("amount"));
+  const rawAmountBdt = Number(formData.get("amountBdt"));
+  const conversionRate = Number(formData.get("conversionRate")) || 130;
+  const custodianKeyRaw = String(formData.get("custodianKey") || "hasnain").trim();
+  const custodianKey: SccgCustodianKey =
+    custodianKeyRaw === "rabiul" ? "rabiul" : custodianKeyRaw === "admin_hasnain" ? "admin_hasnain" : "hasnain";
+  const gateway = String(
+    formData.get("gateway") || (custodianKey === "rabiul" ? "Bkash" : "BD Bank Account")
+  ).trim();
   const date = String(formData.get("date") || "").trim();
-  if (!category || !description || !date || !Number.isFinite(amount) || amount <= 0) throw new Error("Valid expense details are required");
-  const expense = await createExpense({ partnerId: "SCCG-DIRECT", category, amount, amountEur: amount, conversionRate: 1, description, date, isOnHold: false });
-  await writeAuditLog({ action: "finance.expense.create", actorId: user.id, actorEmail: user.email, targetId: expense.id, targetType: "expense", metadata: { amount, category } });
+
+  const amountEur =
+    Number.isFinite(rawAmountEur) && rawAmountEur > 0
+      ? rawAmountEur
+      : Number.isFinite(rawAmountBdt) && rawAmountBdt > 0
+      ? Number((rawAmountBdt / conversionRate).toFixed(2))
+      : 0;
+  const amountBdt =
+    Number.isFinite(rawAmountBdt) && rawAmountBdt > 0
+      ? rawAmountBdt
+      : Math.round(amountEur * conversionRate);
+
+  if (!category || !description || !date || amountEur <= 0) {
+    throw new Error("Valid expense details are required");
+  }
+
+  const custodianEmail = custodianKey === "rabiul" ? "rabiul@mysccg.de" : "hasnain@mysccg.de";
+  const enrichedDesc = `${description} [Paid by ${custodianEmail} via ${gateway} · ৳${amountBdt.toLocaleString()}]`;
+
+  const [expense] = await Promise.all([
+    createExpense({
+      partnerId: "SCCG-DIRECT",
+      category,
+      amount: amountEur,
+      amountEur,
+      conversionRate,
+      description: enrichedDesc,
+      date,
+      isOnHold: false,
+    }),
+    createSccgExpenseRecord({
+      title: description,
+      expenseType: category,
+      expenseSubCategory: subCategory || undefined,
+      expenseDate: date,
+      details: description,
+      amountEur,
+      conversionRate,
+      custodianKey,
+      comments: `Paid via ${gateway} (${custodianEmail})`,
+    }).catch(() => null),
+  ]);
+
+  await writeAuditLog({
+    action: "finance.expense.create",
+    actorId: user.id,
+    actorEmail: user.email,
+    targetId: expense.id,
+    targetType: "expense",
+    metadata: { amountEur, amountBdt, category, custodianKey, gateway },
+  });
+
   const { revalidatePath } = await import("next/cache");
-  revalidatePath("/sccg/finance"); revalidatePath("/sccg/finance/expenses");
+  revalidatePath("/sccg/finance");
+  revalidatePath("/sccg/finance/expenses");
+  revalidatePath("/sccg/finance/reports");
+  revalidatePath("/sccg/power-bi");
 }
 
 export async function recordIncomeAction(formData: FormData): Promise<void> {
   const user = await requirePermission("payment.record");
-  const clientId = String(formData.get("clientId") || "").trim();
+  const clientId = String(formData.get("clientId") || "SCCG-DIRECT").trim();
   const paymentType = String(formData.get("paymentType") || "payment").trim() as "payment" | "purchase";
-  const amount = Number(formData.get("amount"));
+  const incomeCategory = String(formData.get("incomeCategory") || "Consultation Service").trim();
+  const rawAmountEur = Number(formData.get("amount"));
+  const rawAmountBdt = Number(formData.get("amountBdt"));
+  const conversionRate = Number(formData.get("conversionRate")) || 130;
+  const expertSharePct = Number(formData.get("expertSharePct") ?? 40);
+  const custodianKeyRaw = String(formData.get("custodianKey") || "hasnain").trim();
+  const custodianKey: SccgCustodianKey =
+    custodianKeyRaw === "rabiul" ? "rabiul" : custodianKeyRaw === "admin_hasnain" ? "admin_hasnain" : "hasnain";
+  const gateway = String(
+    formData.get("gateway") || (custodianKey === "rabiul" ? "Bkash" : "BD Bank Account")
+  ).trim();
   const reference = String(formData.get("reference") || "").trim();
   const date = String(formData.get("date") || "").trim();
   const description = String(formData.get("description") || "").trim();
 
-  if (!clientId || !reference || !date || !Number.isFinite(amount) || amount <= 0) {
+  const amountEur =
+    Number.isFinite(rawAmountEur) && rawAmountEur > 0
+      ? rawAmountEur
+      : Number.isFinite(rawAmountBdt) && rawAmountBdt > 0
+      ? Number((rawAmountBdt / conversionRate).toFixed(2))
+      : 0;
+  const amountBdt =
+    Number.isFinite(rawAmountBdt) && rawAmountBdt > 0
+      ? rawAmountBdt
+      : Math.round(amountEur * conversionRate);
+
+  if (!reference || !date || amountEur <= 0) {
     throw new Error("Valid income details are required");
   }
 
-  const tx = await createTransaction({
-    clientId,
-    partnerId: "SCCG-DIRECT",
-    type: paymentType,
-    amount,
-    amountEur: amount,
-    conversionRate: 1,
-    reference,
-    description: description || undefined,
-    date,
-  });
+  const custodianEmail = custodianKey === "rabiul" ? "rabiul@mysccg.de" : "hasnain@mysccg.de";
+  const enrichedDesc = `${description || reference} [Received by ${custodianEmail} via ${gateway} · ৳${amountBdt.toLocaleString()}]`;
+
+  const [tx] = await Promise.all([
+    createTransaction({
+      clientId,
+      clientName: (await getCustomers().catch(() => [])).find((c) => c.id === clientId)?.name,
+      partnerId: "SCCG-DIRECT",
+      type: paymentType,
+      amount: amountEur,
+      amountEur,
+      conversionRate,
+      reference,
+      description: enrichedDesc,
+      date,
+    }),
+    createSccgIncomeRecord({
+      title: reference,
+      incomeType: incomeCategory,
+      incomeDate: date,
+      details: description || reference,
+      amountBdt,
+      conversionRate,
+      gateway,
+      custodianKey,
+      expertSharePct: Number.isFinite(expertSharePct) ? expertSharePct / 100 : 0.4,
+      clientId,
+      comments: `Ref: ${reference} (${custodianEmail} via ${gateway})`,
+    }).catch(() => null),
+  ]);
 
   // Notify client about payment confirmation
-  const typeLabel = paymentType === "payment" ? "full payment" : "installment / partial payment";
-  await createNotification({
-    userId: clientId,
-    userType: "customer",
-    type: "payment_received",
-    title: "Payment Confirmation",
-    message: `Your ${typeLabel} of EUR ${amount.toFixed(2)} (ref: ${reference}) has been recorded and confirmed. Thank you!`,
-    read: false,
-    relatedId: tx.id,
-    createdAt: new Date().toISOString(),
-  });
+  if (clientId && clientId !== "SCCG-DIRECT") {
+    const typeLabel = paymentType === "payment" ? "full payment" : "installment / partial payment";
+    await createNotification({
+      userId: clientId,
+      userType: "customer",
+      type: "payment_received",
+      title: "Payment Confirmation",
+      message: `Your ${typeLabel} of EUR ${amountEur.toFixed(2)} / BDT ${amountBdt.toLocaleString()} (ref: ${reference}, gateway: ${gateway}) has been recorded and confirmed. Thank you!`,
+      read: false,
+      relatedId: tx.id,
+      createdAt: new Date().toISOString(),
+    }).catch(() => {});
+  }
 
   await writeAuditLog({
     action: "finance.income.record",
@@ -323,13 +439,15 @@ export async function recordIncomeAction(formData: FormData): Promise<void> {
     actorEmail: user.email,
     targetId: tx.id,
     targetType: "transaction",
-    metadata: { amount, reference, type: paymentType, clientId },
+    metadata: { amountEur, amountBdt, reference, type: paymentType, clientId, custodianKey, gateway },
   });
 
   const { revalidatePath } = await import("next/cache");
   revalidatePath("/sccg/finance");
   revalidatePath("/sccg/finance/income");
   revalidatePath("/sccg/finance/payments");
+  revalidatePath("/sccg/finance/reports");
+  revalidatePath("/sccg/power-bi");
 }
 
 export async function revalidateFinanceViewsAction(): Promise<{ success: boolean }> {

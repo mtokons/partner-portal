@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   Calendar,
@@ -8,15 +8,31 @@ import {
   Clock,
   ExternalLink,
   FileText,
+  Globe,
   History,
   Paperclip,
   Search,
+  Send,
   Video,
   X,
 } from "lucide-react";
 import type { Session } from "@/types";
 import { SESSION_LOGIC } from "@/app/(portal)/sccg/assign-expert/AssignExpertClient";
 import { saveExpertSessionNotesAction } from "./[id]/actions";
+import { sendSessionFeedbackEmailAction } from "@/app/actions/session-feedback";
+import UniversalSessionInputSheetForm from "@/components/sessions/UniversalSessionInputSheetForm";
+import {
+  createEmptyFeedbackSheet,
+  parseFeedbackSheet,
+  serializeFeedbackSheet,
+  type UniversalSessionFeedbackSheet,
+} from "@/lib/session-feedback-template";
+import {
+  BOOKING_TZ,
+  detectBrowserTimeZone,
+  formatIsoInTimeZone,
+  getTimeZoneInfo,
+} from "@/lib/session-booking-shared";
 
 type TabKey = "upcoming" | "completed" | "history";
 
@@ -55,25 +71,14 @@ function resolveSessionAgenda(session: Session): string {
   return "";
 }
 
-function formatDate(iso?: string): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+function formatDate(iso?: string, tz = BOOKING_TZ): string {
+  const res = formatIsoInTimeZone(iso, tz);
+  return res ? res.dateStr : "—";
 }
 
-function formatTime(iso?: string): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleTimeString("en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+function formatTime(iso?: string, tz = BOOKING_TZ): string {
+  const res = formatIsoInTimeZone(iso, tz);
+  return res ? `${res.timeStr} ${res.tzShort}` : "—";
 }
 
 export default function ExpertSessionsClient({
@@ -88,10 +93,20 @@ export default function ExpertSessionsClient({
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCandidateFilter, setSelectedCandidateFilter] = useState<string>("all");
   const [popupSession, setPopupSession] = useState<Session | null>(null);
-  const [expertNotesDraft, setExpertNotesDraft] = useState("");
+  const [sheetDraft, setSheetDraft] = useState<UniversalSessionFeedbackSheet>(() =>
+    createEmptyFeedbackSheet()
+  );
   const [durationDraft, setDurationDraft] = useState<number>(60);
   const [feedbackBanner, setFeedbackBanner] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const [userTz, setUserTz] = useState<string>(BOOKING_TZ);
+
+  useEffect(() => {
+    setUserTz(detectBrowserTimeZone());
+  }, []);
+
+  const tzInfo = useMemo(() => getTimeZoneInfo(userTz), [userTz]);
 
   const upcomingSessions = useMemo(
     () =>
@@ -148,37 +163,78 @@ export default function ExpertSessionsClient({
     [sessions, searchQuery, selectedCandidateFilter]
   );
 
-  function openNotePopup(session: Session) {
+  function openNotePopup(session: Session, startInPreview = false) {
     setPopupSession(session);
-    setExpertNotesDraft(session.expertNotes || "");
-    setDurationDraft(session.durationMinutes || 60);
+    const dur = session.durationMinutes || 60;
+    setDurationDraft(dur);
+    const parsed = parseFeedbackSheet(session.expertNotes, {
+      candidateNameOrId: session.customerName || session.customerId || "Candidate",
+      candidateTypeOrGoal: formatCandidateType(session),
+      sessionTitleOrNumber: `${resolveSessionTitle(session)} (Session ${session.sessionNumber} of ${session.totalSessions})`,
+      expertName: session.expertName || "",
+      dateAndDuration: `${formatDate(session.completedAt || session.scheduledAt, userTz)} / ${dur} min`,
+      status: "completed",
+    });
+    setSheetDraft(parsed);
+    setFeedbackBanner(null);
+    if (startInPreview || (session.status === "completed" && session.expertNotes?.trim())) {
+      setPreviewUrl(`/api/session-feedback-pdf?id=${encodeURIComponent(session.id)}&v=${Date.now()}`);
+    } else {
+      setPreviewUrl(null);
+    }
+  }
+
+  function closePopup() {
+    setPopupSession(null);
+    setPreviewUrl(null);
     setFeedbackBanner(null);
   }
 
-  function handleSaveNotes(markCompleted: boolean) {
+  // Saves the structured feedback sheet, then opens the PDF preview so the expert can review before emailing.
+  function handleSaveNotes(markCompleted: boolean, openPreview = true) {
     if (!popupSession) return;
+    const serialized = serializeFeedbackSheet(sheetDraft);
     startTransition(async () => {
       const res = await saveExpertSessionNotesAction({
         sessionId: popupSession.id,
-        expertNotes: expertNotesDraft,
+        expertNotes: serialized,
         markCompleted,
         durationMinutes: durationDraft,
       });
       if (res.success) {
+        router.refresh();
+        if (markCompleted || openPreview) {
+          setFeedbackBanner({
+            type: "success",
+            message: markCompleted
+              ? "Session completed & Universal Report generated. Review the PDF below, then click 'Send PDF to Client'."
+              : "Report saved. Review the formatted PDF below, then click 'Send PDF to Client'.",
+          });
+          setPreviewUrl(`/api/session-feedback-pdf?id=${encodeURIComponent(popupSession.id)}&v=${Date.now()}`);
+          return;
+        }
         setFeedbackBanner({
           type: "success",
-          message: markCompleted ? "Session marked as completed & notes saved." : "Session notes saved.",
+          message: "Session report saved.",
         });
-        router.refresh();
-        setTimeout(() => {
-          setPopupSession(null);
-          setFeedbackBanner(null);
-        }, 700);
       } else {
         setFeedbackBanner({
           type: "error",
-          message: res.error || "Failed to save session notes.",
+          message: res.error || "Failed to save session report.",
         });
+      }
+    });
+  }
+
+  function handleSendFeedback() {
+    if (!popupSession) return;
+    startTransition(async () => {
+      const res = await sendSessionFeedbackEmailAction(popupSession.id);
+      if (res.success) {
+        setFeedbackBanner({ type: "success", message: `Feedback PDF emailed to ${res.sentTo}.` });
+        setTimeout(closePopup, 1500);
+      } else {
+        setFeedbackBanner({ type: "error", message: res.error || "Failed to send feedback email." });
       }
     });
   }
@@ -188,7 +244,12 @@ export default function ExpertSessionsClient({
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-foreground">My Session</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold text-foreground">My Session</h1>
+            <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-semibold text-primary">
+              <Globe className="w-3 h-3" /> Times shown in {tzInfo.friendly} ({tzInfo.shortLabel})
+            </span>
+          </div>
           <p className="text-sm text-muted-foreground mt-1">
             View assigned upcoming sessions, completed sessions, and full candidate session history.
           </p>
@@ -302,8 +363,8 @@ export default function ExpertSessionsClient({
                         Session {s.sessionNumber} of {s.totalSessions}
                       </div>
                     </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">{formatDate(s.scheduledAt)}</td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">{formatTime(s.scheduledAt)}</td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">{formatDate(s.scheduledAt, userTz)}</td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">{formatTime(s.scheduledAt, userTz)}</td>
                     <td className="py-3.5 px-4">
                       <button
                         type="button"
@@ -374,19 +435,19 @@ export default function ExpertSessionsClient({
                       </div>
                     </td>
                     <td className="py-3.5 px-4 whitespace-nowrap">
-                      {formatDate(s.completedAt || s.scheduledAt)}{" "}
+                      {formatDate(s.completedAt || s.scheduledAt, userTz)}{" "}
                       <span className="text-xs text-muted-foreground">
-                        {s.completedAt ? formatTime(s.completedAt) : ""}
+                        {s.completedAt ? formatTime(s.completedAt, userTz) : ""}
                       </span>
                     </td>
                     <td className="py-3.5 px-4">
                       <button
                         type="button"
-                        onClick={() => openNotePopup(s)}
+                        onClick={() => openNotePopup(s, true)}
                         className="inline-flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/5 hover:bg-primary/10 text-primary px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
                       >
                         <FileText className="w-3.5 h-3.5" />
-                        View Details
+                        View PDF Report
                       </button>
                     </td>
                   </tr>
@@ -436,10 +497,10 @@ export default function ExpertSessionsClient({
                       </div>
                     </td>
                     <td className="py-3.5 px-4 whitespace-nowrap">
-                      {formatDate(s.completedAt || s.scheduledAt)}
+                      {formatDate(s.completedAt || s.scheduledAt, userTz)}
                     </td>
                     <td className="py-3.5 px-4 whitespace-nowrap">
-                      {formatTime(s.completedAt || s.scheduledAt)}
+                      {formatTime(s.completedAt || s.scheduledAt, userTz)}
                     </td>
                     <td className="py-3.5 px-4">
                       <span
@@ -489,7 +550,7 @@ export default function ExpertSessionsClient({
       {/* SESSION NOTE DETAILS POPUP MODAL */}
       {popupSession && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="w-full max-w-2xl rounded-2xl border border-border bg-card shadow-2xl overflow-hidden animate-in fade-in-0 zoom-in-95">
+          <div className="w-full max-w-5xl rounded-2xl border border-border bg-card shadow-2xl overflow-hidden animate-in fade-in-0 zoom-in-95">
             {/* Modal Header */}
             <div className="flex items-start justify-between gap-4 border-b border-border bg-muted/40 px-6 py-4">
               <div>
@@ -508,17 +569,35 @@ export default function ExpertSessionsClient({
                   Candidate: <span className="font-semibold text-foreground">{popupSession.customerName || "—"}</span>
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setPopupSession(null)}
-                className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                {popupSession.expertNotes?.trim() && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewUrl(
+                        previewUrl
+                          ? null
+                          : `/api/session-feedback-pdf?id=${encodeURIComponent(popupSession.id)}&v=${Date.now()}`
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-primary/30 bg-primary/10 hover:bg-primary/20 text-primary px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    {previewUrl ? "Edit Input Sheet Form" : "View PDF Report"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={closePopup}
+                  className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {/* Modal Body */}
-            <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
+            <div className="p-6 space-y-4 max-h-[78vh] overflow-y-auto">
               {feedbackBanner && (
                 <div
                   className={`rounded-xl px-4 py-3 text-sm font-medium border ${
@@ -531,18 +610,41 @@ export default function ExpertSessionsClient({
                 </div>
               )}
 
+              {previewUrl ? (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/20 bg-primary/5 px-4 py-2.5 text-xs">
+                    <span className="font-semibold text-foreground">
+                      Formatted Report PDF Preview (SCCG Career Lab Germany — Session Overview)
+                    </span>
+                    <a
+                      href={previewUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-primary hover:underline"
+                    >
+                      Open PDF in New Tab <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                  <iframe
+                    src={previewUrl}
+                    title="Feedback PDF preview"
+                    className="w-full h-[65vh] rounded-xl border border-border bg-white"
+                  />
+                </div>
+              ) : (
+              <>
               {/* Schedule & Meeting Summary */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-xl border border-border bg-muted/20 p-3.5 text-xs">
                 <div>
                   <span className="text-muted-foreground block">Date</span>
                   <span className="font-semibold text-foreground mt-0.5 block">
-                    {formatDate(popupSession.completedAt || popupSession.scheduledAt)}
+                    {formatDate(popupSession.completedAt || popupSession.scheduledAt, userTz)}
                   </span>
                 </div>
                 <div>
-                  <span className="text-muted-foreground block">Time</span>
+                  <span className="text-muted-foreground block">Time ({tzInfo.shortLabel})</span>
                   <span className="font-semibold text-foreground mt-0.5 block">
-                    {formatTime(popupSession.completedAt || popupSession.scheduledAt)}
+                    {formatTime(popupSession.completedAt || popupSession.scheduledAt, userTz)}
                   </span>
                 </div>
                 <div>
@@ -603,41 +705,60 @@ export default function ExpertSessionsClient({
                 </div>
               )}
 
-              {/* Expert Session Notes Input */}
-              <div className="space-y-3 pt-2 border-t border-border">
-                <div className="flex items-center justify-between gap-4">
-                  <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                    Expert Session Notes & Feedback
-                  </label>
-                  {popupSession.status !== "completed" && (
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="text-muted-foreground">Duration (min):</span>
-                      <input
-                        type="number"
-                        min={15}
-                        max={240}
-                        value={durationDraft}
-                        onChange={(e) => setDurationDraft(Number(e.target.value) || 60)}
-                        className="w-20 rounded-lg border border-input bg-background px-2 py-1 text-xs"
-                      />
-                    </div>
-                  )}
-                </div>
-                <textarea
-                  rows={4}
-                  value={expertNotesDraft}
-                  onChange={(e) => setExpertNotesDraft(e.target.value)}
-                  placeholder="Write session summary, candidate progress, action items, or remarks..."
-                  className="w-full rounded-xl border border-input bg-background p-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20"
+              {/* Guided Universal Expert Session Input Sheet */}
+              <div className="pt-2 border-t border-border">
+                <UniversalSessionInputSheetForm
+                  sheet={sheetDraft}
+                  onChange={setSheetDraft}
+                  durationMinutes={durationDraft}
+                  onDurationChange={(min) => {
+                    setDurationDraft(min);
+                    setSheetDraft((prev) => ({
+                      ...prev,
+                      dateAndDuration: `${formatDate(popupSession.completedAt || popupSession.scheduledAt, userTz)} / ${min} min`,
+                    }));
+                  }}
+                  showDurationInput={popupSession.status !== "completed"}
                 />
               </div>
+              </>
+              )}
             </div>
 
             {/* Modal Footer */}
+            {previewUrl ? (
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border bg-muted/30 px-6 py-4">
               <button
                 type="button"
-                onClick={() => setPopupSession(null)}
+                disabled={isPending}
+                onClick={() => { setPreviewUrl(null); setFeedbackBanner(null); }}
+                className="rounded-xl border border-border bg-background hover:bg-muted px-4 py-2 text-xs font-semibold text-foreground transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                Edit Report Form
+              </button>
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={closePopup}
+                className="rounded-xl border border-border bg-background hover:bg-muted px-4 py-2 text-xs font-semibold text-foreground transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={handleSendFeedback}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground px-4 py-2 text-xs font-semibold shadow-xs transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {isPending ? "Sending..." : "Send PDF to Client"}
+              </button>
+            </div>
+            ) : (
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border bg-muted/30 px-6 py-4">
+              <button
+                type="button"
+                onClick={closePopup}
                 className="rounded-xl border border-border bg-background hover:bg-muted px-4 py-2 text-xs font-semibold text-foreground transition-colors cursor-pointer"
               >
                 Close
@@ -645,23 +766,25 @@ export default function ExpertSessionsClient({
               <button
                 type="button"
                 disabled={isPending}
-                onClick={() => handleSaveNotes(false)}
-                className="rounded-xl border border-primary/40 bg-primary/10 hover:bg-primary/20 text-primary px-4 py-2 text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                onClick={() => handleSaveNotes(false, true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-primary/40 bg-primary/10 hover:bg-primary/20 text-primary px-4 py-2 text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
               >
-                {isPending ? "Saving..." : "Save Note"}
+                <FileText className="w-3.5 h-3.5" />
+                {isPending ? "Generating PDF..." : "Save & Preview PDF Report"}
               </button>
               {popupSession.status !== "completed" && (
                 <button
                   type="button"
                   disabled={isPending}
-                  onClick={() => handleSaveNotes(true)}
+                  onClick={() => handleSaveNotes(true, true)}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 text-xs font-semibold shadow-xs transition-colors disabled:opacity-50 cursor-pointer"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  {isPending ? "Saving..." : "Mark Completed"}
+                  {isPending ? "Completing..." : "Complete Session & Generate PDF"}
                 </button>
               )}
             </div>
+            )}
           </div>
         </div>
       )}

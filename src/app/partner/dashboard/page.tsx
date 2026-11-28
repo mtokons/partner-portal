@@ -19,13 +19,6 @@ const TIER_COLORS = {
   Platinum: "text-purple-500 dark:text-purple-400",
 };
 
-const TIER_BG = {
-  Silver: "from-slate-500/10 to-slate-600/5 border-slate-500/20",
-  Gold: "from-yellow-500/10 to-amber-600/5 border-yellow-500/20",
-  Diamond: "from-cyan-500/10 to-blue-600/5 border-cyan-500/20",
-  Platinum: "from-purple-500/10 to-pink-600/5 border-purple-500/20",
-};
-
 export default async function PartnerDashboardPage() {
   const user = await getEffectiveUser();
   if (!user) redirect("/login");
@@ -82,7 +75,7 @@ export default async function PartnerDashboardPage() {
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       {/* Partner Tier Banner */}
-      <div className={`rounded-2xl border bg-gradient-to-r p-5 flex items-center justify-between ${TIER_BG[tierStatus]}`}>
+      <div className="flex items-center justify-between rounded-lg border border-border bg-card p-5">
         <div className="flex items-center gap-3">
           {/* Partner logo (if set) or tier icon */}
           {partner.logoUrl ? (
@@ -118,16 +111,16 @@ export default async function PartnerDashboardPage() {
       {/* Quick Stats Bar */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
         <Link href="/partner/candidates" className="group">
-          <div className="bg-card rounded-xl border p-4 hover:shadow-md hover:border-blue-500/30 transition-all">
+          <div className="rounded-lg border border-border bg-card p-4 transition-colors hover:border-primary/50">
             <div className="flex items-center gap-2 mb-1">
-              <Users className="w-4 h-4 text-blue-500" />
+              <Users className="w-4 h-4 text-primary" />
               <span className="text-xs text-muted-foreground">Candidates</span>
             </div>
             <p className="text-2xl font-bold text-foreground">{candidates.length}</p>
           </div>
         </Link>
         <Link href="/partner/finance/revenue" className="group">
-          <div className="bg-card rounded-xl border p-4 hover:shadow-md hover:border-emerald-500/30 transition-all">
+          <div className="rounded-lg border border-border bg-card p-4 transition-colors hover:border-primary/50">
             <div className="flex items-center gap-2 mb-1">
               <Euro className="w-4 h-4 text-emerald-500" />
               <span className="text-xs text-muted-foreground">Total Revenue</span>
@@ -138,27 +131,27 @@ export default async function PartnerDashboardPage() {
           </div>
         </Link>
         <Link href="/partner/offers" className="group">
-          <div className="bg-card rounded-xl border p-4 hover:shadow-md hover:border-amber-500/30 transition-all">
+          <div className="rounded-lg border border-border bg-card p-4 transition-colors hover:border-primary/50">
             <div className="flex items-center gap-2 mb-1">
-              <FileText className="w-4 h-4 text-amber-500" />
+              <FileText className="w-4 h-4 text-primary" />
               <span className="text-xs text-muted-foreground">Open Offers</span>
             </div>
             <p className="text-2xl font-bold text-foreground">{pendingOffers}</p>
           </div>
         </Link>
         <Link href="/partner/tasks" className="group">
-          <div className="bg-card rounded-xl border p-4 hover:shadow-md hover:border-red-500/30 transition-all">
+          <div className="rounded-lg border border-border bg-card p-4 transition-colors hover:border-primary/50">
             <div className="flex items-center gap-2 mb-1">
-              <AlertCircle className="w-4 h-4 text-red-500" />
+              <AlertCircle className="w-4 h-4 text-primary" />
               <span className="text-xs text-muted-foreground">Active Tasks</span>
             </div>
             <p className="text-2xl font-bold text-foreground">{activeTasks}</p>
           </div>
         </Link>
         <Link href="/partner/b2b" className="group">
-          <div className="bg-card rounded-xl border p-4 hover:shadow-md hover:border-purple-500/30 transition-all">
+          <div className="rounded-lg border border-border bg-card p-4 transition-colors hover:border-primary/50">
             <div className="flex items-center gap-2 mb-1">
-              <Building2 className="w-4 h-4 text-purple-500" />
+              <Building2 className="w-4 h-4 text-primary" />
               <span className="text-xs text-muted-foreground">B2B Network</span>
             </div>
             <p className="text-2xl font-bold text-foreground">{b2bCompanies.length}</p>

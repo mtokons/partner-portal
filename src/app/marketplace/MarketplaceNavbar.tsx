@@ -119,15 +119,13 @@ export default function MarketplaceNavbar({ user }: Props) {
   }
 
   return (
-    <header className="sticky top-0 z-40 w-full bg-white/95 backdrop-blur-xl border-b border-slate-200/90 shadow-xs transition-all">
-      {/* ── German Flag & SCCG 4-Color Accent Top Stripe ─────────────────────── */}
-      <div className="h-[3px] w-full bg-gradient-to-r from-[#111827] via-[#0F4C81] via-[#DC2626] to-[#F59E0B]" />
+    <header className="sticky top-0 z-40 w-full border-b border-[#e0e0e0] bg-white">
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
         {/* Brand Logo & Title */}
         <div className="flex items-center gap-3">
           <Link href="/marketplace" className="flex items-center gap-3 group">
-            <div className="relative w-9 h-9 rounded-xl overflow-hidden bg-white border border-slate-200 flex items-center justify-center p-1 group-hover:border-[#0F4C81] transition-colors shadow-sm">
+            <div className="relative w-9 h-9 rounded-md overflow-hidden bg-white border border-slate-200 flex items-center justify-center p-1 group-hover:border-[#0066cc] transition-colors">
               <Image
                 src="/assets/sccg-logo.png"
                 alt="SCCG Logo"
@@ -139,10 +137,10 @@ export default function MarketplaceNavbar({ user }: Props) {
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <span className="font-black text-slate-900 text-base tracking-tight group-hover:text-[#0F4C81] transition-colors">
+                <span className="font-semibold text-slate-900 text-base group-hover:text-[#0066cc] transition-colors">
                   SCCG
                 </span>
-                <span className="text-xs px-2.5 py-0.5 rounded-full bg-blue-50 text-[#0F4C81] font-bold border border-blue-200">
+                <span className="text-xs px-2.5 py-0.5 rounded-full bg-[#0066cc]/5 text-[#0066cc] font-medium border border-[#0066cc]/20">
                   Marketplace
                 </span>
                 {/* German Flag Mini Tag */}
@@ -164,9 +162,9 @@ export default function MarketplaceNavbar({ user }: Props) {
         <nav className="hidden md:flex items-center gap-2 text-xs font-semibold text-slate-600">
           <Link
             href="/marketplace"
-            className="px-3 py-1.5 rounded-lg text-[#0F4C81] bg-blue-50/80 border border-blue-100 flex items-center gap-1.5 shadow-2xs font-bold"
+            className="px-3 py-1.5 rounded-md text-[#0066cc] bg-[#0066cc]/5 border border-[#0066cc]/15 flex items-center gap-1.5 font-medium"
           >
-            <Store className="w-3.5 h-3.5 text-[#0F4C81]" />
+            <Store className="w-3.5 h-3.5 text-[#0066cc]" />
             All Products
           </Link>
           <Link
@@ -269,7 +267,7 @@ export default function MarketplaceNavbar({ user }: Props) {
 
               <Link
                 href="/dashboard"
-                className="px-3.5 py-1.5 text-xs font-bold text-white bg-[#0F4C81] hover:bg-[#0C3E6B] rounded-xl shadow-sm transition-all flex items-center gap-1.5 active:scale-95"
+                className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#0066cc] hover:bg-[#005bb5] rounded-full transition-colors flex items-center gap-1.5"
               >
                 <LayoutDashboard className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">My Console</span>
@@ -289,7 +287,7 @@ export default function MarketplaceNavbar({ user }: Props) {
               {/* Register Button (with German Flag Gold / SCCG Blue accent) */}
               <Link
                 href="/register"
-                className="px-3.5 py-1.5 text-xs font-bold text-white bg-gradient-to-r from-[#0F4C81] to-[#1D4ED8] hover:from-[#0C3E6B] hover:to-[#1E40AF] rounded-xl shadow-sm transition-all flex items-center gap-1.5 active:scale-95"
+                className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#0066cc] hover:bg-[#005bb5] rounded-full transition-colors flex items-center gap-1.5"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>Register</span>

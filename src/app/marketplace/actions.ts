@@ -4,7 +4,7 @@ import { getEffectiveSession } from "@/lib/effective-user";
 import type { SessionUser } from "@/types";
 import { 
   createSalesOrder, createSalesOrderItem, createInvoice, createTransaction, 
-  generateOrderNumber, getProducts,
+  generateOrderNumber, getProducts, getSalesOrders,
   createCustomerPackage, createGiftCard, generateGiftCardNumber,
   getCoinWallet, updateCoinWallet, createCoinTransaction,
   createCustomer, getCustomerByEmail, getPartnerByEmail, createPartner,
@@ -15,6 +15,15 @@ import { verifyPin } from "@/lib/pin";
 import { sendEmailViaGraph } from "@/lib/email";
 import { revalidatePath } from "next/cache";
 import type { SccgCard } from "@/types";
+import { validatePromoterCode, recordPromoterConversion } from "@/lib/referral-system";
+
+export async function validatePromoCodeForCheckoutAction(
+  code: string,
+  orderAmountEur: number,
+  productId?: string
+) {
+  return validatePromoterCode(code, orderAmountEur, productId, 130);
+}
 
 const MAX_GIFT_CARD_PIN_ATTEMPTS = 5;
 
@@ -82,22 +91,62 @@ export async function createDirectOrderAction(data: {
   allowExistingAccount?: boolean;
   giftCardCode?: string;
   giftCardPin?: string;
+  promoCode?: string;
+  requestId?: string;
 }) {
   const session = await getEffectiveSession();
   const user = session?.user as SessionUser | undefined;
+
+  if (data.requestId) {
+    const customerEmail = data.customerEmail.trim().toLowerCase();
+    const existing = (await getSalesOrders()).find(
+      (o) => o.clientEmail.toLowerCase() === customerEmail && o.notes.includes(`Request ID: ${data.requestId}`)
+    );
+    if (existing) {
+      return {
+        success: true,
+        orderId: existing.id,
+        orderNumber: existing.orderNumber,
+        requiresVerification: true,
+        isNewClient: false,
+        paymentMethod: data.paymentMethod || "paypal",
+        paymentPlan: data.paymentPlan || "full",
+        giftCardDiscount: 0,
+        totalAmount: existing.totalAmount,
+        invoiceId: undefined,
+      };
+    }
+  }
 
   const orderNumber = await generateOrderNumber();
   const subtotal = data.items.reduce((s, i) => s + i.quantity * i.unitPrice, 0);
   const now = new Date().toISOString();
 
+  // Promo / Referral code validation
+  let promoDiscountEur = 0;
+  let validatedPromo: Awaited<ReturnType<typeof validatePromoterCode>> | null = null;
+  if (data.promoCode?.trim()) {
+    const check = await validatePromoterCode(
+      data.promoCode.trim(),
+      subtotal,
+      data.items[0]?.productId,
+      data.liveRate || 130
+    );
+    if (check.valid) {
+      validatedPromo = check;
+      promoDiscountEur = check.buyerDiscountEur;
+    }
+  }
+
   // Gift card validation (deduction is applied after the order is created)
   let giftCard: SccgCard | null = null;
   let giftCardDiscount = 0;
+  const afterPromoSubtotal = Math.max(0, subtotal - promoDiscountEur);
   if (data.giftCardCode?.trim()) {
     giftCard = await verifyGiftCardForCheckout(data.giftCardCode, data.giftCardPin || "");
-    giftCardDiscount = Math.min(giftCard.currentBalance ?? giftCard.balance ?? 0, subtotal);
+    giftCardDiscount = Math.min(giftCard.currentBalance ?? giftCard.balance ?? 0, afterPromoSubtotal);
   }
-  const totalAmount = Math.max(0, subtotal - giftCardDiscount);
+  const totalAmount = Math.max(0, afterPromoSubtotal - giftCardDiscount);
   const coveredByGiftCard = giftCard !== null && totalAmount === 0;
   const paymentMethod = data.paymentMethod || "paypal";
   const bdTransferType = data.bdTransferType || "bkash";
@@ -143,6 +192,7 @@ export async function createDirectOrderAction(data: {
   let clientId = user?.id || "";
   let isNewClient = false;
   let tempClientPassword = "";
+  let passwordChosen = false;
 
   try {
     const existingCustomer = await getCustomerByEmail(cleanEmail);
@@ -160,8 +210,9 @@ export async function createDirectOrderAction(data: {
     } else {
       // New Client: Provision customer account
       isNewClient = true;
-      tempClientPassword = (data.clientPassword && data.clientPassword.trim().length >= 6)
-        ? data.clientPassword.trim()
+      passwordChosen = !!(data.clientPassword && data.clientPassword.trim().length >= 6);
+      tempClientPassword = passwordChosen
+        ? data.clientPassword!.trim()
         : `SCCG@${Math.floor(100000 + Math.random() * 900000)}`;
 
       const { hash } = await import("bcryptjs");
@@ -175,6 +226,7 @@ export async function createDirectOrderAction(data: {
         phone: data.customerPhone?.trim() || "",
         company: "Direct Client",
         partnerId: user?.partnerId || "SCCG-DIRECT",
+        status: "active",
       });
       clientId = newCustomer.id;
 
@@ -254,11 +306,13 @@ export async function createDirectOrderAction(data: {
       `Payment Timing: ${isPayLater ? "Pay Later (Request Submitted - Representative will contact soon)" : "Pay Now (Representative will verify and contact soon)"}`,
       `Payment Plan: ${planDescription}`,
       `Payment Channel: ${channelDescription}`,
+      ...(validatedPromo ? [`Promoter / Referral Code: ${validatedPromo.code} (Promoter: ${validatedPromo.promoterName} <${validatedPromo.promoterEmail}>, Buyer Discount: -€${promoDiscountEur.toFixed(2)}, Promoter Commission: €${validatedPromo.promoterCommissionEur.toFixed(2)} / ৳${validatedPromo.promoterCommissionBdt})`] : []),
       ...(giftCard ? [`Gift Card Applied: ${giftCard.cardNumber} (-€${giftCardDiscount.toFixed(2)} of subtotal €${subtotal.toFixed(2)})${coveredByGiftCard ? " — order fully covered by gift card" : ""}`] : []),
       `Payment Reference / TrxID: ${isPayLater ? "N/A (Pay Later Reservation)" : trimmedReference || "N/A"}`,
       `Payment Status: ${isPayLater ? "Pending Representative Contact & Invoice" : "Pending Admin Verification"}`,
       `Verification Note: ${isPayLater ? "SCCG representative will contact client soon to arrange payment and consultation." : "SCCG Admin will confirm payment via banking system upon receipt. Representative will contact client soon."}`,
       `Submitted At: ${now}`,
+      ...(data.requestId ? [`Request ID: ${data.requestId}`] : []),
     ].join("\n"),
     createdBy: user?.id || cleanEmail || "guest",
     createdAt: now,
@@ -304,6 +358,27 @@ export async function createDirectOrderAction(data: {
       } as any);
     } catch (txErr) {
       console.warn("Gift card transaction log failed:", txErr);
+    }
+  }
+
+  // 2.2 Record Promoter / Referral Conversion & Commission
+  if (validatedPromo && validatedPromo.valid) {
+    try {
+      await recordPromoterConversion({
+        code: validatedPromo.code,
+        orderId: order.id,
+        orderNumber,
+        buyerName: data.customerName.trim(),
+        buyerEmail: cleanEmail,
+        buyerPhone: data.customerPhone?.trim(),
+        productId: data.items[0]?.productId || "marketplace",
+        productName: data.items.map((i) => i.productName).join(", "),
+        orderAmountEur: subtotal,
+        paymentGateway: channelDescription,
+        conversionRate: data.liveRate || 130,
+      });
+    } catch (refErr) {
+      console.warn("Promoter conversion log failed:", refErr);
     }
   }
 
@@ -518,17 +593,17 @@ export async function createDirectOrderAction(data: {
             <td style="padding: 7px 10px; font-weight: 800; font-family: monospace; color: #0f172a; border-bottom: 1px solid #f1f5f9;">${cleanEmail}</td>
           </tr>
           <tr>
-            <td style="padding: 7px 10px; color: #64748b; font-weight: 600; border-bottom: 1px solid #f1f5f9;">Temporary Password:</td>
-            <td style="padding: 7px 10px; font-weight: 800; font-family: monospace; color: #0F4C81; border-bottom: 1px solid #f1f5f9;">${tempClientPassword}</td>
+            <td style="padding: 7px 10px; color: #64748b; font-weight: 600; border-bottom: 1px solid #f1f5f9;">${passwordChosen ? "Password:" : "Temporary Password:"}</td>
+            <td style="padding: 7px 10px; font-weight: 800; font-family: monospace; color: #0F4C81; border-bottom: 1px solid #f1f5f9;">${passwordChosen ? "The password you created at checkout" : tempClientPassword}</td>
           </tr>
           <tr>
             <td style="padding: 7px 10px; color: #64748b; font-weight: 600;">Account Role:</td>
             <td style="padding: 7px 10px; font-weight: 700; color: #059669;">Client / Student</td>
           </tr>
         </table>
-        <p style="margin: 8px 0 0 0; font-size: 11px; color: #64748b;">
-          Tip: You can update your password anytime under your Account Settings after logging in.
-        </p>
+        ${passwordChosen ? "" : `<p style="margin: 8px 0 0 0; font-size: 11px; color: #64748b;">
+          Tip: Please change this temporary password under your Account Settings after logging in.
+        </p>`}
       </div>
     ` : `
       <div style="margin-top: 16px; padding: 12px 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 12px; color: #475569;">
@@ -536,8 +611,8 @@ export async function createDirectOrderAction(data: {
       </div>
     `;
 
-    const emailSubject = `Booking Received: Order #${orderNumber} — SCCG Germany`;
-    const emailBody = `
+    const standardSubject = `Booking Received: Order #${orderNumber} — SCCG Germany`;
+    const standardBody = `
       <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 620px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; color: #1e293b;">
         <!-- Header Banner -->
         <div style="background: linear-gradient(135deg, #0F4C81 0%, #0B2545 100%); padding: 28px 24px; color: #ffffff;">
@@ -592,6 +667,10 @@ export async function createDirectOrderAction(data: {
             <strong>Next Steps:</strong> SCCG Admissions Admin will verify the transaction reference in our accounting system. Once confirmed, you will receive your official enrollment confirmation dossier, student login credentials, and digital receipt.
           </div>
 
+          <div style="margin-top: 16px; text-align: center;">
+            <a href="https://portal.mysccg.de/book" style="display: inline-block; background: #0F4C81; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 11px 22px; border-radius: 8px;">Book your first consultation slot</a>
+          </div>
+
           <div style="margin-top: 20px; padding: 10px 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 11px; color: #64748b; text-align: center;">
             Sales &amp; Service Desk CC Copy: <strong>service@mysccg.de</strong> &middot; Order ID: #${orderNumber}
           </div>
@@ -602,6 +681,81 @@ export async function createDirectOrderAction(data: {
         </div>
       </div>
     `;
+
+    const esc = (v: string) =>
+      String(v || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const payLaterItemsHtml = data.items.map((it) => `
+      <tr>
+        <td style="padding: 10px 12px; border-bottom: 1px solid #f1f5f9; font-weight: 600; color: #1e293b;">${esc(it.productName)}</td>
+        <td style="padding: 10px 12px; border-bottom: 1px solid #f1f5f9; text-align: center; color: #64748b;">${it.quantity}</td>
+        <td style="padding: 10px 12px; border-bottom: 1px solid #f1f5f9; text-align: right; font-weight: 700; color: #0F4C81;">€${(it.unitPrice * it.quantity).toLocaleString()}</td>
+      </tr>`).join("");
+    const payLaterGiftRow = giftCard
+      ? `<tr>
+          <td colspan="2" style="padding: 8px 12px; text-align: right; color: #059669;">Gift Card ${esc(giftCard.cardNumber)}:</td>
+          <td style="padding: 8px 12px; text-align: right; font-weight: 700; color: #059669;">-€${giftCardDiscount.toLocaleString()}</td>
+        </tr>`
+      : "";
+    const contactVia = data.customerPhone?.trim()
+      ? `by email or on <strong>${esc(data.customerPhone.trim())}</strong>`
+      : "by email";
+
+    const payLaterBody = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 620px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; color: #1e293b;">
+        <div style="background: linear-gradient(135deg, #0F4C81 0%, #0B2545 100%); padding: 28px 24px; color: #ffffff;">
+          <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; color: #F5B800;">SCCG Germany • Service Reservation</div>
+          <h1 style="margin: 8px 0 0 0; font-size: 22px; font-weight: 800;">Your Reservation Has Been Received</h1>
+          <p style="margin: 6px 0 0 0; font-size: 13px; color: #cbd5e1;">Order #${orderNumber} &middot; Nothing due today</p>
+        </div>
+
+        <div style="padding: 24px;">
+          <p style="margin: 0 0 14px 0; font-size: 14px; line-height: 1.5;">Dear <strong>${esc(data.customerName)}</strong>,</p>
+          <p style="margin: 0 0 20px 0; font-size: 13px; color: #475569; line-height: 1.6;">
+            Thank you for reserving your service with SCCG Germany. <strong>No payment is required today.</strong>
+          </p>
+
+          <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 13px;">
+            <thead>
+              <tr style="background: #f8fafc; border-bottom: 2px solid #e2e8f0;">
+                <th style="padding: 10px 12px; text-align: left; color: #475569;">Reserved service</th>
+                <th style="padding: 10px 12px; text-align: center; color: #475569;">Qty</th>
+                <th style="padding: 10px 12px; text-align: right; color: #475569;">Price</th>
+              </tr>
+            </thead>
+            <tbody>${payLaterItemsHtml}</tbody>
+            <tfoot>
+              ${payLaterGiftRow}
+              <tr>
+                <td colspan="2" style="padding: 12px; font-weight: bold; text-align: right;">Package total:</td>
+                <td style="padding: 12px; font-weight: 800; text-align: right; font-size: 15px; color: #0F4C81;">€${totalAmount.toLocaleString()}</td>
+              </tr>
+            </tfoot>
+          </table>
+
+          <div style="padding: 16px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 12px; font-size: 13px; color: #14532d; line-height: 1.7;">
+            <p style="margin: 0 0 6px 0; font-weight: 800; color: #166534;">What happens next</p>
+            <ol style="margin: 0; padding-left: 18px;">
+              <li>A representative will contact you ${contactVia} to confirm your package and schedule.</li>
+              <li>You will receive your official invoice with the payment options.</li>
+              <li>Pay only once you have received the invoice.</li>
+            </ol>
+          </div>
+
+          <div style="margin-top: 18px; text-align: center;">
+            <a href="https://portal.mysccg.de/book" style="display: inline-block; background: #0F4C81; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 11px 22px; border-radius: 8px;">Book your first consultation slot</a>
+          </div>
+
+          ${accountDetailsHtml}
+
+          <p style="margin: 24px 0 0 0; font-size: 12px; color: #94a3b8; text-align: center;">
+            SCCG Career Lab UG (haftungsbeschränkt) &middot; Julius-Ludowieg-Straße 46, 21073 Hamburg, Germany &middot; <a href="mailto:info@mysccg.de" style="color: #0F4C81; text-decoration: none;">info@mysccg.de</a>
+          </p>
+        </div>
+      </div>
+    `;
+
+    const emailSubject = isPayLater ? `Reservation Received: Order #${orderNumber} — SCCG Germany` : standardSubject;
+    const emailBody = isPayLater ? payLaterBody : standardBody;
 
     // Send direct booking confirmation email to client with CC to service@mysccg.de
     try {
@@ -636,11 +790,13 @@ export async function createDirectOrderAction(data: {
     // Send direct admin sales alert to service@mysccg.de to ensure inbox delivery
     try {
       console.log(`[Order Email] Sending direct admin alert to service@mysccg.de for order #${orderNumber}...`);
-      const adminAlertSubject = `🔔 [New Booking Alert] Order #${orderNumber} — ${data.customerName} (€${totalAmount.toLocaleString()})`;
+      const adminAlertSubject = isPayLater
+        ? `🔔 [Pay Later Reservation] Order #${orderNumber} — ${data.customerName} (€${totalAmount.toLocaleString()})`
+        : `🔔 [New Booking Alert] Order #${orderNumber} — ${data.customerName} (€${totalAmount.toLocaleString()})`;
       const adminAlertBody = `
         <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; background: #ffffff; border: 2px solid #0F4C81; border-radius: 12px; overflow: hidden;">
           <div style="background: #0F4C81; padding: 20px; color: #ffffff;">
-            <h2 style="margin: 0; font-size: 18px;">🔔 New Marketplace Order — Admin Verification Required</h2>
+            <h2 style="margin: 0; font-size: 18px;">${isPayLater ? "🔔 New Pay Later Reservation — Contact the Client" : "🔔 New Marketplace Order — Admin Verification Required"}</h2>
             <p style="margin: 4px 0 0 0; font-size: 13px; color: #e2e8f0;">Order #${orderNumber} &middot; Received at ${now}</p>
           </div>
           <div style="padding: 16px; background: #f8fafc; border-bottom: 1px solid #e2e8f0;">
@@ -649,9 +805,11 @@ export async function createDirectOrderAction(data: {
               <li><strong>Customer Name:</strong> ${data.customerName}</li>
               <li><strong>Customer Email:</strong> ${cleanEmail}</li>
               <li><strong>Customer Phone / Country:</strong> ${data.customerPhone || "N/A"} / ${country}</li>
-              <li><strong>Payment Channel:</strong> ${channelDescription}</li>
+              ${isPayLater
+                ? `<li><strong>Payment:</strong> Pay Later — contact the client, confirm the schedule and send the invoice</li>`
+                : `<li><strong>Payment Channel:</strong> ${channelDescription}</li>
               <li><strong>Payment Plan:</strong> ${planDescription}</li>
-              <li><strong>Payment Reference / TrxID:</strong> <span style="font-family: monospace; font-weight: bold; color: #0F4C81;">${trimmedReference || "Pending submission"}</span></li>
+              <li><strong>Payment Reference / TrxID:</strong> <span style="font-family: monospace; font-weight: bold; color: #0F4C81;">${trimmedReference || "Pending submission"}</span></li>`}
               <li><strong>Order Total:</strong> €${totalAmount.toLocaleString()}</li>
             </ul>
           </div>
@@ -709,6 +867,7 @@ export async function createDirectOrderAction(data: {
     orderId: order.id,
     orderNumber,
     requiresVerification: !isCoinPayment && !coveredByGiftCard,
+    isNewClient,
     paymentMethod,
     paymentPlan,
     giftCardDiscount,

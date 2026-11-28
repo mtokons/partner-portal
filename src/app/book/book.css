@@ -1,0 +1,79 @@
+/* SCCG Session Booking — theme helpers */
+.sccg-tricolor {
+  background: linear-gradient(90deg, #111827 0%, #0f4c81 33%, #dc2626 66%, #f59e0b 100%);
+}
+
+.sccg-glass {
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: saturate(180%) blur(14px);
+  -webkit-backdrop-filter: saturate(180%) blur(14px);
+}
+
+.sccg-tilt {
+  transform-style: preserve-3d;
+  transition: transform 0.15s ease-out, box-shadow 0.25s ease;
+  will-change: transform;
+}
+
+.sccg-fade-up {
+  animation: sccg-fade-up 0.35s ease-out both;
+}
+
+@keyframes sccg-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes sccg-pop {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  70% {
+    transform: scale(1.08);
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.sccg-pop {
+  animation: sccg-pop 0.45s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sccg-fade-up,
+  .sccg-pop {
+    animation: none;
+  }
+  .sccg-tilt {
+    transition: none;
+  }
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .sccg-print-area,
+  .sccg-print-area * {
+    visibility: visible;
+  }
+  .sccg-print-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    box-shadow: none !important;
+  }
+  .sccg-no-print {
+    display: none !important;
+  }
+}

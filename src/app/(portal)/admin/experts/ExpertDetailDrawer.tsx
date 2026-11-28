@@ -60,6 +60,7 @@ export default function ExpertDetailDrawer({
     nationality: expert?.nationality || "",
     currentLocation: expert?.currentLocation || "",
     ratePerSession: expert?.ratePerSession || 50,
+    sessionRateBdt: expert?.sessionRateBdt || 2000,
     status: expert?.status || "active",
     bio: expert?.bio || "",
   });
@@ -75,6 +76,7 @@ export default function ExpertDetailDrawer({
         nationality: expert.nationality || "",
         currentLocation: expert.currentLocation || "",
         ratePerSession: expert.ratePerSession || 50,
+        sessionRateBdt: expert.sessionRateBdt || 2000,
         status: expert.status || "active",
         bio: expert.bio || "",
       });
@@ -94,6 +96,7 @@ export default function ExpertDetailDrawer({
         nationality: editForm.nationality,
         currentLocation: editForm.currentLocation,
         ratePerSession: Number(editForm.ratePerSession) || 0,
+        ...(expert.expertType === "service" && { sessionRateBdt: Number(editForm.sessionRateBdt) }),
         status: editForm.status,
         bio: editForm.bio,
       });
@@ -280,6 +283,20 @@ export default function ExpertDetailDrawer({
                       className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs text-foreground focus:outline-hidden focus:ring-1 focus:ring-primary mt-1 font-mono"
                     />
                   </div>
+                  {expert.expertType === "service" && (
+                    <div>
+                      <label className="text-xs font-bold text-foreground">Session Honorarium (৳ BDT)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        step={50}
+                        value={editForm.sessionRateBdt}
+                        onChange={(e) => setEditForm({ ...editForm, sessionRateBdt: Number(e.target.value) })}
+                        className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs text-foreground focus:outline-hidden focus:ring-1 focus:ring-primary mt-1 font-mono"
+                      />
+                      <p className="text-[10px] text-muted-foreground mt-1">Credited automatically for each newly completed session.</p>
+                    </div>
+                  )}
                   <div>
                     <label className="text-xs font-bold text-foreground">Nationality</label>
                     <input
@@ -334,6 +351,12 @@ export default function ExpertDetailDrawer({
                           {expert.ratePerSession ? `€${expert.ratePerSession}` : "Project-based"}
                         </span>
                       </div>
+                      {expert.expertType === "service" && (
+                        <div>
+                          <span className="text-muted-foreground block">Session Honorarium</span>
+                          <span className="font-mono font-bold text-foreground">৳{expert.sessionRateBdt.toLocaleString("en-IN")} BDT</span>
+                        </div>
+                      )}
                       <div>
                         <span className="text-muted-foreground block">Nationality</span>
                         <span className="font-medium text-foreground">{expert.nationality || "International"}</span>
@@ -452,8 +475,8 @@ export default function ExpertDetailDrawer({
             <div className="space-y-5">
               <div className="grid grid-cols-3 gap-3">
                 <div className="rounded-xl border border-border bg-card p-3 shadow-2xs">
-                  <span className="text-[11px] font-semibold text-muted-foreground block">Session Rate</span>
-                  <span className="text-base font-bold text-foreground mt-1 block">€{expert.ratePerSession}</span>
+                  <span className="text-[11px] font-semibold text-muted-foreground block">Session Honorarium</span>
+                  <span className="text-base font-bold text-foreground mt-1 block">৳{expert.sessionRateBdt.toLocaleString("en-IN")}</span>
                 </div>
                 <div className="rounded-xl border border-border bg-card p-3 shadow-2xs">
                   <span className="text-[11px] font-semibold text-emerald-600 block">Total Paid Out</span>

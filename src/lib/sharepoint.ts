@@ -333,9 +333,19 @@ const EXP_COL = { // SCCG Experts
   status: "Status",
   rating: "Rating",
   totalSessionsCompleted: "TotalSessionsCompleted",
+  updatedByRabiulCount: "UpdatedByRabiulCount",
+  historicalLoggedCount: "HistoricalLoggedCount",
   ratePerSession: "RatePerSession",
+  sessionRateBdt: "SessionRateBdt",
   firebaseUid: "FirebaseUid",
   createdAt: "CreatedAt",
+};
+
+export const DEFAULT_SESSION_RATE_BDT = 2000;
+
+const readRateBdt = (f: Record<string, any>) => {
+  const n = Number(f[EXP_COL.sessionRateBdt]);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
 };
 
 const UP_COL = { // SCCG User Profiles
@@ -814,6 +824,27 @@ export async function getProducts(): Promise<Product[]> {
   );
 }
 
+export async function getServiceCatalog(): Promise<
+  Array<{
+    id: string;
+    title: string;
+    category: string;
+    price: number;
+    priceEur: number;
+    active: boolean;
+  }>
+> {
+  const products = await getProducts();
+  return products.map((p) => ({
+    id: p.id,
+    title: p.name,
+    category: p.category || "Service",
+    price: p.retailPriceEur ?? p.price ?? 0,
+    priceEur: p.retailPriceEur ?? p.price ?? 0,
+    active: p.isAvailable !== false,
+  }));
+}
+
 export async function createProduct(data: Omit<Product, "id">): Promise<Product> {
   const { graphPost, getSiteListUrlAsync } = await import("@/lib/graph");
   const body: Record<string, unknown> = {
@@ -1161,33 +1192,58 @@ export async function markInstallmentPaid(id: string, paidDate: string): Promise
 // ============================================================
 // Transactions
 // ============================================================
+
+/** Follows @odata.nextLink so lists larger than one Graph page are read completely. */
+async function graphGetAllItems(url: string): Promise<Array<{ id: string; fields: Record<string, unknown> }>> {
+  const { graphGet } = await import("@/lib/graph");
+  const out: Array<{ id: string; fields: Record<string, unknown> }> = [];
+  let next: string | undefined = `${url}${url.includes("?") ? "&" : "?"}$top=999`;
+  for (let page = 0; next && page < 50; page++) {
+    const res: { value?: Array<{ id: string; fields: Record<string, unknown> }>; "@odata.nextLink"?: string } = await graphGet(next);
+    out.push(...(res.value || []));
+    next = res["@odata.nextLink"];
+  }
+  return out;
+}
+
+function mapTransaction(item: { id: string; fields: Record<string, unknown> }): Transaction {
+  const f = item.fields;
+  return { id: String(item.id), clientId: String(f.ClientId), clientName: f.Title ? String(f.Title) : undefined, partnerId: String(f.PartnerId), type: String(f.Type), amount: Number(f.Amount), amountEur: f.AmountEUR != null ? Number(f.AmountEUR) : undefined, conversionRate: f.ConversionRate ? Number(f.ConversionRate) : undefined, reference: String(f.Reference), orderId: f.OrderId ? String(f.OrderId) : undefined, description: f.Description ? String(f.Description) : undefined, date: String(f.Date) } as Transaction;
+}
+
 export async function getTransactions(partnerId?: string): Promise<Transaction[]> {
-  const { graphGet, getSiteListUrlAsync } = await import("@/lib/graph");
+  const { getSiteListUrlAsync } = await import("@/lib/graph");
   let url = `${await getSiteListUrlAsync("Transactions")}?$expand=fields`;
   if (partnerId) url += `&$filter=fields/PartnerId eq '${partnerId}'`;
-  const res = await graphGet<{ value: Array<{ id: string; fields: Record<string, unknown> }> }>(url);
-  return res.value.map((item) => {
-    const f = item.fields;
-    return { id: String(item.id), clientId: String(f.ClientId), partnerId: String(f.PartnerId), type: String(f.Type), amount: Number(f.Amount), amountEur: f.AmountEUR ? Number(f.AmountEUR) : undefined, conversionRate: f.ConversionRate ? Number(f.ConversionRate) : undefined, reference: String(f.Reference), orderId: f.OrderId ? String(f.OrderId) : undefined, description: f.Description ? String(f.Description) : undefined, date: String(f.Date) } as Transaction;
-  });
+  return (await graphGetAllItems(url)).map(mapTransaction);
 }
 
 export async function getTransactionsByClient(clientId: string): Promise<Transaction[]> {
   return runSafe(async () => {
-    const { graphGet, getSiteListUrlAsync } = await import("@/lib/graph");
+    const { getSiteListUrlAsync } = await import("@/lib/graph");
     const url = `${await getSiteListUrlAsync("Transactions")}?$expand=fields&$filter=fields/ClientId eq '${encodeURIComponent(clientId)}'`;
-    const res = await graphGet<{ value: Array<{ id: string; fields: Record<string, unknown> }> }>(url);
-    return res.value.map((item) => {
-      const f = item.fields;
-      return { id: String(item.id), clientId: String(f.ClientId), partnerId: String(f.PartnerId), type: String(f.Type), amount: Number(f.Amount), amountEur: f.AmountEUR ? Number(f.AmountEUR) : undefined, conversionRate: f.ConversionRate ? Number(f.ConversionRate) : undefined, reference: String(f.Reference), orderId: f.OrderId ? String(f.OrderId) : undefined, description: f.Description ? String(f.Description) : undefined, date: String(f.Date) } as Transaction;
-    });
+    return (await graphGetAllItems(url)).map(mapTransaction);
   }, () => []);
 }
 
 
 export async function createTransaction(tx: Omit<Transaction, "id">): Promise<Transaction> {
   const { graphPost, getSiteListUrlAsync } = await import("@/lib/graph");
-  const res = await graphPost<{ id: string }>(await getSiteListUrlAsync("Transactions"), { fields: { ClientId: tx.clientId, PartnerId: tx.partnerId, Type: tx.type, Amount: tx.amount, Reference: tx.reference, OrderId: tx.orderId, Description: tx.description, Date: tx.date } });
+  const res = await graphPost<{ id: string }>(await getSiteListUrlAsync("Transactions"), {
+    fields: {
+      Title: tx.clientName || tx.reference,
+      ClientId: tx.clientId,
+      PartnerId: tx.partnerId,
+      Type: tx.type,
+      Amount: tx.amount,
+      ...(tx.amountEur != null && { AmountEUR: tx.amountEur }),
+      ...(tx.conversionRate != null && { ConversionRate: tx.conversionRate }),
+      Reference: tx.reference,
+      OrderId: tx.orderId,
+      Description: tx.description,
+      Date: tx.date,
+    },
+  });
   return { ...tx, id: String(res.id) } as Transaction;
 }
 
@@ -1195,33 +1251,30 @@ export async function createTransaction(tx: Omit<Transaction, "id">): Promise<Tr
 // Expenses
 // ============================================================
 export async function getExpenses(partnerId?: string): Promise<Expense[]> {
-  const { graphGet, getSiteListUrlAsync } = await import("@/lib/graph");
+  const { getSiteListUrlAsync } = await import("@/lib/graph");
   let url = `${await getSiteListUrlAsync("Expenses")}?$expand=fields`;
   if (partnerId) url += `&$filter=fields/PartnerId eq '${partnerId}'`;
-  const res = await graphGet<{ value: Array<{ id: string; fields: Record<string, string | number> }> }>(url);
-  return res.value.map((item) => {
+  return (await graphGetAllItems(url)).map((item) => {
     const f = item.fields;
-    return { id: String(item.id), partnerId: String(f.PartnerId), category: String(f.Category), amount: Number(f.Amount), amountEur: f.AmountEUR ? Number(f.AmountEUR) : undefined, conversionRate: f.ConversionRate ? Number(f.ConversionRate) : undefined, description: String(f.Description), date: String(f.Date) } as Expense;
+    return { id: String(item.id), partnerId: String(f.PartnerId), category: String(f.Category), amount: Number(f.Amount), amountEur: f.AmountEUR != null ? Number(f.AmountEUR) : undefined, conversionRate: f.ConversionRate ? Number(f.ConversionRate) : undefined, description: String(f.Description ?? f.Title ?? ""), date: String(f.Date) } as Expense;
   });
 }
 
 export async function createExpense(expense: Omit<Expense, "id">): Promise<Expense> {
   const { graphPost, getSiteListUrlAsync } = await import("@/lib/graph");
-  try {
-    const res = await graphPost<{ id: string }>(await getSiteListUrlAsync("Expenses"), {
-      fields: {
-        Title: expense.description,
-        Amount: expense.amount,
-        Category: expense.category,
-        Date: expense.date,
-        PartnerId: expense.partnerId,
-      },
-    });
-    return { ...expense, id: String(res.id) } as Expense;
-  } catch (err) {
-    console.error("createExpense live write failed:", err);
-    return { ...expense, id: "failed" } as Expense;
-  }
+  const res = await graphPost<{ id: string }>(await getSiteListUrlAsync("Expenses"), {
+    fields: {
+      Title: expense.description.slice(0, 255),
+      Description: expense.description,
+      Amount: expense.amount,
+      ...(expense.amountEur != null && { AmountEUR: expense.amountEur }),
+      ...(expense.conversionRate != null && { ConversionRate: expense.conversionRate }),
+      Category: expense.category,
+      Date: expense.date,
+      PartnerId: expense.partnerId,
+    },
+  });
+  return { ...expense, id: String(res.id) } as Expense;
 }
 
 // ============================================================
@@ -1407,6 +1460,11 @@ export async function getExperts(): Promise<Expert[]> {
           specialization: String(f[EXP_COL.specialization] || ""),
           status: (f[EXP_COL.status] as any) || "active",
           rating: Number(f[EXP_COL.rating] || 0),
+          totalSessionsCompleted: Number(f[EXP_COL.totalSessionsCompleted] || 0),
+          updatedByRabiulCount: Number(f[EXP_COL.updatedByRabiulCount] || 0),
+          historicalLoggedCount: Number(f[EXP_COL.historicalLoggedCount] || 0),
+          ratePerSession: Number(f[EXP_COL.ratePerSession] || 0),
+          sessionRateBdt: readRateBdt(f),
           createdAt: String(f[EXP_COL.createdAt] || ""),
         } as Expert;
       });
@@ -1440,7 +1498,10 @@ export async function getExpertById(id: string): Promise<Expert | null> {
       status: String(f[EXP_COL.status] || "active") as Expert["status"],
       rating: Number(f[EXP_COL.rating] || 0),
       totalSessionsCompleted: Number(f[EXP_COL.totalSessionsCompleted] || 0),
+      updatedByRabiulCount: Number(f[EXP_COL.updatedByRabiulCount] || 0),
+      historicalLoggedCount: Number(f[EXP_COL.historicalLoggedCount] || 0),
       ratePerSession: Number(f[EXP_COL.ratePerSession] || 0),
+      sessionRateBdt: readRateBdt(f),
       createdAt: String(f[EXP_COL.createdAt] || ""),
     } as Expert;
   } catch (err) {
@@ -1494,9 +1555,20 @@ export async function getExpertByEmail(email: string): Promise<Expert | null> {
       specialization: String(f[EXP_COL.specialization] || ""),
       status: (f[EXP_COL.status] as any) || "active",
       rating: Number(f[EXP_COL.rating] || 0),
+      totalSessionsCompleted: Number(f[EXP_COL.totalSessionsCompleted] || 0),
+      updatedByRabiulCount: Number(f[EXP_COL.updatedByRabiulCount] || 0),
+      historicalLoggedCount: Number(f[EXP_COL.historicalLoggedCount] || 0),
+      sessionRateBdt: readRateBdt(f),
       createdAt: String(f[EXP_COL.createdAt] || ""),
     } as Expert;
   }, () => null);
+}
+
+/** BDT honorarium to credit an expert per completed session. */
+export async function getExpertSessionRateBdt(expertId?: string): Promise<number> {
+  if (!expertId) return DEFAULT_SESSION_RATE_BDT;
+  const expert = await getExpertById(expertId).catch(() => null);
+  return expert?.sessionRateBdt || DEFAULT_SESSION_RATE_BDT;
 }
 
 export async function updateExpertStatus(id: string, status: Expert["status"]): Promise<void> {
@@ -1515,10 +1587,26 @@ export async function updateExpert(id: string, updates: Partial<Expert>): Promis
     if (updates.status !== undefined) fields[EXP_COL.status] = updates.status;
     if (updates.ratePerSession !== undefined) fields[EXP_COL.ratePerSession] = updates.ratePerSession;
     if (updates.totalSessionsCompleted !== undefined) fields[EXP_COL.totalSessionsCompleted] = updates.totalSessionsCompleted;
+    if (updates.updatedByRabiulCount !== undefined) fields[EXP_COL.updatedByRabiulCount] = updates.updatedByRabiulCount;
+    if (updates.historicalLoggedCount !== undefined) fields[EXP_COL.historicalLoggedCount] = updates.historicalLoggedCount;
     if (updates.rating !== undefined) fields[EXP_COL.rating] = updates.rating;
 
     await graphPatch(`${await getSiteListUrlAsync("Experts")}/${id}/fields`, fields);
   });
+}
+
+/** Separate patch so a missing SessionRateBdt column surfaces a clear error instead of being swallowed. */
+export async function updateExpertSessionRateBdt(id: string, rateBdt: number): Promise<void> {
+  const { graphPatch, getSiteListUrlAsync } = await import("@/lib/graph");
+  try {
+    await graphPatch(`${await getSiteListUrlAsync("Experts")}/${id}/fields`, { [EXP_COL.sessionRateBdt]: rateBdt });
+  } catch (err) {
+    const msg = (err as Error)?.message || "";
+    if (/SessionRateBdt|does not exist|not recognized/i.test(msg)) {
+      throw new Error("The 'SessionRateBdt' column is missing in the Experts list. Run: node scripts/add-expert-session-rate-column.mjs");
+    }
+    throw err;
+  }
 }
 
 export async function deleteExpert(id: string): Promise<void> {
@@ -2057,7 +2145,7 @@ export async function updateSessionSchedule(
             customerId: sObj.customerId || sObj.customerPackageId || "",
             customerName: sObj.customerName || "Candidate",
             partnerId: sObj.partnerId || "",
-            amount: 2000,
+            amount: await getExpertSessionRateBdt(sObj.expertId),
             currency: "BDT",
             status: "approved",
             eligibleAt: completedAt,
@@ -2107,7 +2195,7 @@ export async function completeSession(
     }
   }
 
-  // Automatically record 2,000 BDT honorarium for completed session if not already recorded
+  // Automatically record the expert's per-session BDT honorarium if not already recorded
   if (sessionObj && sessionObj.expertId) {
     try {
       const existingPayments = await getExpertPayments(sessionObj.expertId);
@@ -2120,7 +2208,7 @@ export async function completeSession(
           customerId: sessionObj.customerId || sessionObj.customerPackageId || "",
           customerName: sessionObj.customerName || "Candidate",
           partnerId: sessionObj.partnerId || "",
-          amount: 2000,
+          amount: await getExpertSessionRateBdt(sessionObj.expertId),
           currency: "BDT",
           status: "approved",
           eligibleAt: completedAt,
@@ -2130,7 +2218,7 @@ export async function completeSession(
         });
       }
     } catch (err) {
-      console.warn("Auto-create 2000 BDT expert honorarium skipped:", err);
+      console.warn("Auto-create expert session honorarium skipped:", err);
     }
   }
 }
@@ -2153,6 +2241,12 @@ export async function getExpertPayments(expertId?: string, partnerId?: string): 
     const res = await graphGet<{ value: Array<{ id: string; fields: Record<string, unknown> }> }>(url);
     return res.value.map((item) => {
       const f = item.fields;
+      const rawPaidAt = f.PaidAt || f.PaymentDate;
+      const rawServiceType = f.ServiceType
+        ? String(f.ServiceType)
+        : String(f.CustomerId || "") === "LANGUAGE-SCHOOL"
+        ? "Language Class"
+        : "Career Consultancy";
       return {
         id: String(item.id),
         expertId: String(f.ExpertId || ""),
@@ -2161,6 +2255,7 @@ export async function getExpertPayments(expertId?: string, partnerId?: string): 
         customerId: String(f.CustomerId || ""),
         customerName: f.CustomerName ? String(f.CustomerName) : undefined,
         partnerId: String(f.PartnerId || ""),
+        serviceType: rawServiceType,
         amount: Number(f.Amount || 2000),
         currency: String(f.Currency || "BDT"),
         amountEur: f.AmountEUR ? Number(f.AmountEUR) : undefined,
@@ -2168,7 +2263,7 @@ export async function getExpertPayments(expertId?: string, partnerId?: string): 
         status: String(f.Status || "approved") as ExpertPayment["status"],
         eligibleAt: f.EligibleAt ? String(f.EligibleAt) : undefined,
         approvedAt: f.ApprovedAt ? String(f.ApprovedAt) : undefined,
-        paidAt: f.PaymentDate ? String(f.PaymentDate) : undefined,
+        paidAt: rawPaidAt ? String(rawPaidAt) : undefined,
         approvedBy: f.ApprovedBy ? String(f.ApprovedBy) : undefined,
         notes: f.Notes ? String(f.Notes) : undefined,
         createdAt: String(f.CreatedAt || ""),
@@ -2231,7 +2326,7 @@ export async function markExpertPaymentPaid(id: string): Promise<void> {
   const { graphPatch, getSiteListUrlAsync } = await import("@/lib/graph");
   await graphPatch(`${await getSiteListUrlAsync("ExpertPayments")}/${id}/fields`, {
     Status: "paid",
-    PaymentDate: new Date().toISOString(),
+    PaidAt: new Date().toISOString(),
   });
 }
 
@@ -2242,6 +2337,9 @@ export async function updateExpertPaymentRecord(
     notes?: string;
     amount?: number;
     currency?: string;
+    amountEur?: number;
+    conversionRate?: number;
+    serviceType?: string;
     adminId?: string;
   }
 ): Promise<void> {
@@ -2254,6 +2352,9 @@ export async function updateExpertPaymentRecord(
       ...(updates.notes !== undefined ? { notes: updates.notes } : {}),
       ...(updates.amount !== undefined ? { amount: updates.amount } : {}),
       ...(updates.currency !== undefined ? { currency: updates.currency } : {}),
+      ...(updates.amountEur !== undefined ? { amountEur: updates.amountEur } : {}),
+      ...(updates.conversionRate !== undefined ? { conversionRate: updates.conversionRate } : {}),
+      ...(updates.serviceType !== undefined ? { serviceType: updates.serviceType } : {}),
       ...(updates.status === "approved" ? { approvedAt: now, approvedBy: updates.adminId } : {}),
       ...(updates.status === "paid" ? { paidAt: now } : {}),
     });
@@ -2263,14 +2364,17 @@ export async function updateExpertPaymentRecord(
   const fields: Record<string, unknown> = {};
   if (updates.status) fields.Status = updates.status;
   if (updates.notes !== undefined) fields.Notes = updates.notes;
-  if (updates.amount !== undefined) fields.Amount = updates.amount;
+  if (updates.amount !== undefined) fields.Amount = String(updates.amount);
   if (updates.currency !== undefined) fields.Currency = updates.currency;
+  if (updates.amountEur !== undefined) fields.AmountEUR = updates.amountEur;
+  if (updates.conversionRate !== undefined) fields.ConversionRate = updates.conversionRate;
+  if (updates.serviceType !== undefined) fields.ServiceType = updates.serviceType;
   if (updates.status === "approved") {
     fields.ApprovedAt = now;
     if (updates.adminId) fields.ApprovedBy = updates.adminId;
   }
   if (updates.status === "paid") {
-    fields.PaymentDate = now;
+    fields.PaidAt = now;
   }
   if (Object.keys(fields).length > 0) {
     await graphPatch(`${await getSiteListUrlAsync("ExpertPayments")}/${id}/fields`, fields);
@@ -2286,20 +2390,24 @@ export async function createExpertPayment(payment: Omit<ExpertPayment, "id">): P
   try {
     const res = await graphPost<{ id: string }>(await getSiteListUrlAsync("ExpertPayments"), {
       fields: {
+        Title: payment.sessionId || `${payment.expertName || payment.expertId}`,
         ExpertId: payment.expertId,
         ExpertName: payment.expertName,
         SessionId: payment.sessionId,
         CustomerId: payment.customerId,
         CustomerName: payment.customerName,
         PartnerId: payment.partnerId,
-        Amount: payment.amount,
+        ServiceType: payment.serviceType || "Career Consultancy",
+        Amount: String(payment.amount),
         Status: payment.status,
-        Currency: payment.currency,
+        Currency: payment.currency || "BDT",
+        AmountEUR: payment.amountEur ?? null,
+        ConversionRate: payment.conversionRate ?? null,
         EligibleAt: payment.eligibleAt || null,
         ApprovedAt: payment.approvedAt || null,
         ApprovedBy: payment.approvedBy || null,
         Notes: payment.notes || null,
-        PaymentDate: payment.paidAt || null,
+        PaidAt: payment.paidAt || null,
         CreatedAt: payment.createdAt,
       },
     });
@@ -3184,19 +3292,22 @@ export async function getPayouts(recipientId?: string): Promise<Payout[]> {
 
 export async function createPayout(data: Omit<Payout, "id">): Promise<Payout> {
   const { graphPost, getSiteListUrlAsync } = await import("@/lib/graph");
-  const body = {
+  const body: Record<string, unknown> = {
+    Title: `${data.recipientName || data.recipientId} — ${data.recipientType}`,
     [PAY_COL.recipientId]: data.recipientId,
     [PAY_COL.recipientName]: data.recipientName,
     [PAY_COL.recipientType]: data.recipientType,
     [PAY_COL.relatedOrderId]: data.relatedOrderId,
     [PAY_COL.relatedOrderNumber]: data.relatedOrderNumber,
-    [PAY_COL.gross]: data.gross,
-    [PAY_COL.deductions]: data.deductions,
-    [PAY_COL.net]: data.net,
+    [PAY_COL.gross]: String(data.gross),
+    [PAY_COL.deductions]: String(data.deductions),
+    [PAY_COL.net]: String(data.net),
     [PAY_COL.currency]: data.currency,
     [PAY_COL.status]: data.status,
     [PAY_COL.createdAt]: data.createdAt,
   };
+  if (data.payoutDate) body[PAY_COL.payoutDate] = data.payoutDate;
+  if (data.notes) body[PAY_COL.notes] = data.notes;
   const res = await graphPost<{ id: string }>(`${await getSiteListUrlAsync("Payouts")}`, { fields: body });
   return { ...data, id: res.id };
 }
@@ -3204,13 +3315,24 @@ export async function createPayout(data: Omit<Payout, "id">): Promise<Payout> {
 export async function updatePayoutStatus(
   id: string,
   status: Payout["status"],
-  payoutDate?: string
+  payoutDate?: string,
+  notes?: string
 ): Promise<void> {
   const { graphPatch, getSiteListUrlAsync } = await import("@/lib/graph");
-  await graphPatch(`${await getSiteListUrlAsync("Payouts")}/${id}/fields`, {
+  const fields: Record<string, unknown> = {
     [PAY_COL.status]: status,
-    [PAY_COL.payoutDate]: payoutDate,
-  });
+  };
+  if (payoutDate !== undefined) fields[PAY_COL.payoutDate] = payoutDate;
+  if (notes !== undefined) fields[PAY_COL.notes] = notes;
+  await graphPatch(`${await getSiteListUrlAsync("Payouts")}/${id}/fields`, fields);
+}
+
+export async function approvePayout(id: string): Promise<void> {
+  await updatePayoutStatus(id, "approved");
+}
+
+export async function markPayoutPaid(id: string): Promise<void> {
+  await updatePayoutStatus(id, "paid", new Date().toISOString());
 }
 
 // ============================================================
@@ -5106,6 +5228,44 @@ export async function updateCandidateServiceStatus(
   });
 }
 
+export async function updateCandidateService(
+  serviceId: string,
+  data: Partial<Pick<CandidateService, "serviceName" | "packageType" | "workflowCategory" | "currentStatus" | "basePrice" | "quantity" | "totalPrice">>
+): Promise<void> {
+  const { graphPatch, getSiteListUrlAsync } = await import("@/lib/graph");
+  const listUrl = await getSiteListUrlAsync("CandidateServices");
+  const fields: Record<string, unknown> = {};
+  if (data.serviceName !== undefined) fields[CANDS_COL.serviceName] = data.serviceName;
+  if (data.packageType !== undefined) fields[CANDS_COL.packageType] = data.packageType;
+  if (data.workflowCategory !== undefined) fields[CANDS_COL.workflowCategory] = data.workflowCategory;
+  if (data.currentStatus !== undefined) fields[CANDS_COL.currentStatus] = data.currentStatus;
+  if (data.basePrice !== undefined) fields[CANDS_COL.basePrice] = data.basePrice;
+  if (data.quantity !== undefined) fields[CANDS_COL.quantity] = data.quantity;
+  if (data.totalPrice !== undefined) fields[CANDS_COL.totalPrice] = data.totalPrice;
+
+  if (Object.keys(fields).length === 0) return;
+
+  try {
+    await graphPatch(`${listUrl}/${serviceId}/fields`, fields);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes("WorkflowCategory") || msg.includes("not recognized")) {
+      const { [CANDS_COL.workflowCategory]: _drop, ...safeFields } = fields;
+      if (Object.keys(safeFields).length > 0) {
+        await graphPatch(`${listUrl}/${serviceId}/fields`, safeFields);
+      }
+    } else {
+      throw err;
+    }
+  }
+}
+
+export async function deleteCandidateServiceById(serviceId: string): Promise<void> {
+  const { graphDelete, getSiteListUrlAsync } = await import("@/lib/graph");
+  const listUrl = await getSiteListUrlAsync("CandidateServices");
+  await graphDelete(`${listUrl}/${serviceId}`);
+}
+
 // ─── Candidate Tasks ──────────────────────────────────────────────────────────
 
 const CANDTASK_COL = {
@@ -5893,3 +6053,389 @@ export async function deleteEmailTemplate(id: string): Promise<void> {
     await graphDelete(`${await getSiteListUrlAsync("EmailTemplates")}/${id}`);
   });
 }
+
+// ============================================================
+// Power BI Live Ledger Lists:
+// - "SCCG Income" (b3e0d04e-7af4-4749-b610-2fcc109eb5e7)
+// - "SCCG Expenses" (f3e0625a-5cab-4d1e-8988-877e9f725791)
+// - "SCCG Expert Payment" (91c2654f-2a9d-449a-ab62-4eae89bb41c0)
+// - "Expert Pannel and Career Coach" (5215b833-6053-4074-acef-f0e671fd4d79)
+// ============================================================
+
+export type SccgCustodianKey = "hasnain" | "rabiul" | "admin_hasnain";
+
+export interface SccgCustodianInfo {
+  key: SccgCustodianKey;
+  siteUserId: string;
+  title: string;
+  email: string;
+  gateways: string[];
+  primaryGatewayLabel: string;
+  accountDetails: string;
+}
+
+export const SCCG_CUSTODIANS: Record<SccgCustodianKey, SccgCustodianInfo> = {
+  hasnain: {
+    key: "hasnain",
+    siteUserId: "10",
+    title: "Muhammad Hasnain",
+    email: "hasnain@mysccg.de",
+    gateways: ["BD Bank Account", "Paypal"],
+    primaryGatewayLabel: "PayPal & Bangladesh Bank (City Bank PLC)",
+    accountDetails: "PayPal (mhasnainn@hotmail.com) & The City Bank PLC (A/C 2303620513001)",
+  },
+  rabiul: {
+    key: "rabiul",
+    siteUserId: "11",
+    title: "Rabiul H Chowdhury",
+    email: "rabiul@mysccg.de",
+    gateways: ["Bkash"],
+    primaryGatewayLabel: "bKash Merchant / Personal",
+    accountDetails: "bKash (+880 1835-898287)",
+  },
+  admin_hasnain: {
+    key: "admin_hasnain",
+    siteUserId: "6",
+    title: "Admin Hasnain",
+    email: "mhasnainn@mtokons.onmicrosoft.com",
+    gateways: ["BD Bank Account"],
+    primaryGatewayLabel: "BD Bank Account (Admin)",
+    accountDetails: "The City Bank PLC (Admin Ledger)",
+  },
+};
+
+export function resolveCustodianFromLookupOrText(
+  lookupId?: string | number | null,
+  paidByText?: string | null,
+  gatewayText?: string | null
+): SccgCustodianInfo {
+  const idStr = String(lookupId || "").trim();
+  if (idStr === "11") return SCCG_CUSTODIANS.rabiul;
+  if (idStr === "6") return SCCG_CUSTODIANS.admin_hasnain;
+  if (idStr === "10") return SCCG_CUSTODIANS.hasnain;
+
+  const text = `${paidByText || ""} ${gatewayText || ""}`.toLowerCase();
+  if (text.includes("rabiul") || text.includes("bkash")) {
+    return SCCG_CUSTODIANS.rabiul;
+  }
+  if (text.includes("admin hasnain") || text.includes("mtokons.onmicrosoft.com")) {
+    return SCCG_CUSTODIANS.admin_hasnain;
+  }
+  return SCCG_CUSTODIANS.hasnain;
+}
+
+function parseSpFormattedNum(val: unknown): number {
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  if (!val) return 0;
+  const cleaned = String(val).replace(/[^0-9.-]/g, "");
+  const parsed = parseFloat(cleaned);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export interface SccgIncomeRecord {
+  id: string;
+  title: string;
+  incomeType: string;
+  incomeDate: string;
+  details: string;
+  amountBdt: number;
+  conversionRate: number;
+  amountEur: number;
+  gateway: "BD Bank Account" | "Paypal" | "Bkash" | string;
+  receivedByLookupId: string;
+  receivedByTitle: string;
+  receivedByEmail: string;
+  custodianKey: SccgCustodianKey;
+  expertLookupId?: string;
+  expertName?: string;
+  expertSharePct: number;
+  expertIncomeBdt: number;
+  sccgIncomeBdt: number;
+  expertAmountEur: number;
+  sccgIncomeEur: number;
+  comments?: string;
+  clientId?: string;
+  languageBatchNo?: string;
+}
+
+export interface SccgExpenseRecord {
+  id: string;
+  title: string;
+  expenseType: string;
+  expenseSubCategory?: string;
+  expenseDate: string;
+  details: string;
+  amountEur: number;
+  conversionRate: number;
+  amountBdt: number;
+  paidByText: string;
+  paymentByLookupId: string;
+  paymentByTitle: string;
+  paymentByEmail: string;
+  custodianKey: SccgCustodianKey;
+  gateway: string;
+  comments?: string;
+}
+
+export interface SccgLegacyExpertPaymentRecord {
+  id: string;
+  title: string;
+  expertLookupId: string;
+  expertName: string;
+  serviceType: string;
+  sessionId?: string;
+  amountBdt: number;
+  conversionRate: number;
+  amountEur: number;
+  paidByLookupId: string;
+  paidByTitle: string;
+  paidByEmail: string;
+  custodianKey: SccgCustodianKey;
+  createdAt: string;
+}
+
+export async function getExpertPanelLookupMap(): Promise<Map<string, string>> {
+  return runSafe(async () => {
+    const { graphGet, getSiteListUrlAsync } = await import("@/lib/graph");
+    const listUrl = await getSiteListUrlAsync("Expert Pannel and Career Coach");
+    const res = await graphGet<{ value: Array<{ id: string; fields: Record<string, any> }> }>(
+      `${listUrl}?$expand=fields&$top=300`
+    );
+    const map = new Map<string, string>();
+    for (const item of res.value || []) {
+      const name = String(item.fields?.Title || item.fields?.LinkTitle || "").trim();
+      if (name) map.set(String(item.id), name);
+    }
+    return map;
+  }, () => new Map<string, string>());
+}
+
+export async function getSccgIncomeRecords(expertMap?: Map<string, string>): Promise<SccgIncomeRecord[]> {
+  return runSafe(async () => {
+    const { graphGet, getSiteListUrlAsync } = await import("@/lib/graph");
+    const eMap = expertMap || (await getExpertPanelLookupMap());
+    const listUrl = await getSiteListUrlAsync("SCCG Income");
+    const res = await graphGet<{ value: Array<{ id: string; fields: Record<string, any> }> }>(
+      `${listUrl}?$expand=fields&$top=999`
+    );
+    return (res.value || []).map((item) => {
+      const f = item.fields || {};
+      const amountBdt = parseSpFormattedNum(f.Amount);
+      const conversionRate = parseSpFormattedNum(f.ConversionRate) || 125;
+      const amountEur = parseSpFormattedNum(f.In_x002d_euro) || (conversionRate > 0 ? amountBdt / conversionRate : 0);
+      const expertSharePct = typeof f.Expert_x0025_ === "number" ? f.Expert_x0025_ : parseSpFormattedNum(f.Expert_x0025_);
+      const sccgIncomeBdt =
+        f.SCCG_x0020_Income_x0020_in_x0020 !== undefined
+          ? parseSpFormattedNum(f.SCCG_x0020_Income_x0020_in_x0020)
+          : Math.round(amountBdt * (1 - (expertSharePct > 1 ? expertSharePct / 100 : expertSharePct)));
+      const expertIncomeBdt =
+        f.Expert_x0020_Income_x0020_in_x00 !== undefined
+          ? parseSpFormattedNum(f.Expert_x0020_Income_x0020_in_x00)
+          : Math.max(0, amountBdt - sccgIncomeBdt);
+      const expertAmountEur = parseSpFormattedNum(f.Expert_x0020_Amount) || (conversionRate > 0 ? expertIncomeBdt / conversionRate : 0);
+      const sccgIncomeEur = parseSpFormattedNum(f.SCCG_x0020_Income) || (conversionRate > 0 ? sccgIncomeBdt / conversionRate : 0);
+
+      const gatewayRaw = String(f.Getway || "").trim();
+      const custodian = resolveCustodianFromLookupOrText(f.ReceivedByLookupId, null, gatewayRaw);
+      const gateway = gatewayRaw || (custodian.key === "rabiul" ? "Bkash" : "BD Bank Account");
+      const expertLookupId = f.SCCGServiceProviderLookupId ? String(f.SCCGServiceProviderLookupId) : undefined;
+      const expertName = expertLookupId ? eMap.get(expertLookupId) || `Expert #${expertLookupId}` : undefined;
+
+      return {
+        id: String(item.id),
+        title: String(f.Title || f.Details || f.IncomeType || "Income"),
+        incomeType: String(f.IncomeType || "Consultation Service"),
+        incomeDate: String(f.IncomeDate || f.Created || new Date().toISOString()),
+        details: String(f.Details || f.Title || ""),
+        amountBdt,
+        conversionRate,
+        amountEur,
+        gateway,
+        receivedByLookupId: String(f.ReceivedByLookupId || custodian.siteUserId),
+        receivedByTitle: custodian.title,
+        receivedByEmail: custodian.email,
+        custodianKey: custodian.key,
+        expertLookupId,
+        expertName,
+        expertSharePct: expertSharePct > 1 ? expertSharePct / 100 : expertSharePct,
+        expertIncomeBdt,
+        sccgIncomeBdt,
+        expertAmountEur,
+        sccgIncomeEur,
+        comments: f.Comments ? String(f.Comments) : undefined,
+        clientId: f.ClientIDTemp ? String(f.ClientIDTemp) : f.ClientNameLookupId ? String(f.ClientNameLookupId) : undefined,
+      };
+    });
+  }, () => []);
+}
+
+export async function createSccgIncomeRecord(input: {
+  title?: string;
+  incomeType: string;
+  incomeDate: string;
+  details: string;
+  amountBdt: number;
+  conversionRate: number;
+  gateway: "BD Bank Account" | "Paypal" | "Bkash" | string;
+  custodianKey: SccgCustodianKey;
+  expertSharePct?: number;
+  expertLookupId?: string;
+  comments?: string;
+  clientId?: string;
+}): Promise<string | null> {
+  return runSafe(async () => {
+    const { graphPost, getSiteListUrlAsync } = await import("@/lib/graph");
+    const listUrl = await getSiteListUrlAsync("SCCG Income");
+    const custodian = SCCG_CUSTODIANS[input.custodianKey] || SCCG_CUSTODIANS.hasnain;
+    const expPct = typeof input.expertSharePct === "number"
+      ? (input.expertSharePct > 1 ? input.expertSharePct / 100 : input.expertSharePct)
+      : 0;
+    const fields: Record<string, unknown> = {
+      Title: input.title || input.details || input.incomeType,
+      IncomeType: input.incomeType || "Consultation Service",
+      IncomeDate: new Date(input.incomeDate || new Date().toISOString()).toISOString(),
+      Details: input.details,
+      Amount: Number(input.amountBdt) || 0,
+      ConversionRate: Number(input.conversionRate) || 125,
+      Getway: input.gateway,
+      ReceivedByLookupId: Number(custodian.siteUserId),
+      Expert_x0025_: expPct,
+    };
+    if (input.comments) fields.Comments = input.comments;
+    if (input.clientId) fields.ClientIDTemp = input.clientId;
+    if (input.expertLookupId && /^\d+$/.test(String(input.expertLookupId))) {
+      fields.SCCGServiceProviderLookupId = Number(input.expertLookupId);
+    }
+    try {
+      const res = await graphPost<{ id: string }>(listUrl, { fields });
+      return String(res.id);
+    } catch {
+      const { ReceivedByLookupId: _unusedLookup, ...fallbackFields } = fields;
+      const res = await graphPost<{ id: string }>(listUrl, { fields: fallbackFields });
+      return String(res.id);
+    }
+  }, () => null);
+}
+
+export async function getSccgExpenseRecords(): Promise<SccgExpenseRecord[]> {
+  return runSafe(async () => {
+    const { graphGet, getSiteListUrlAsync } = await import("@/lib/graph");
+    const listUrl = await getSiteListUrlAsync("SCCG Expenses");
+    const res = await graphGet<{ value: Array<{ id: string; fields: Record<string, any> }> }>(
+      `${listUrl}?$expand=fields&$top=999`
+    );
+    return (res.value || []).map((item) => {
+      const f = item.fields || {};
+      const amountEur = parseSpFormattedNum(f.Amount);
+      const conversionRate = parseSpFormattedNum(f.ConversionRate) || 125;
+      const amountBdt =
+        f.Amount_x0020_In_x0020_BDT !== undefined
+          ? parseSpFormattedNum(f.Amount_x0020_In_x0020_BDT)
+          : Math.round(amountEur * conversionRate);
+      const paidByText = String(f.Paidby || "").trim();
+      const custodian = resolveCustodianFromLookupOrText(f.PaymentbyLookupId, paidByText, null);
+      const gateway =
+        custodian.key === "rabiul"
+          ? "Bkash"
+          : paidByText.toLowerCase().includes("paypal")
+          ? "Paypal"
+          : "PayPal / BD Bank";
+
+      return {
+        id: String(item.id),
+        title: String(f.Title || f.Details || f.ExpenseType || "Expense"),
+        expenseType: String(f.ExpenseType || "OPEX"),
+        expenseSubCategory: f.ExpensesSubCategory ? String(f.ExpensesSubCategory) : undefined,
+        expenseDate: String(f.ExpenseDate || f.Created || new Date().toISOString()),
+        details: String(f.Details || f.Title || ""),
+        amountEur,
+        conversionRate,
+        amountBdt,
+        paidByText: paidByText || (custodian.key === "rabiul" ? "Rabiul" : "Hasnain"),
+        paymentByLookupId: String(f.PaymentbyLookupId || custodian.siteUserId),
+        paymentByTitle: custodian.title,
+        paymentByEmail: custodian.email,
+        custodianKey: custodian.key,
+        gateway,
+        comments: f.Comments ? String(f.Comments) : undefined,
+      };
+    });
+  }, () => []);
+}
+
+export async function createSccgExpenseRecord(input: {
+  title: string;
+  expenseType: string;
+  expenseSubCategory?: string;
+  expenseDate: string;
+  details: string;
+  amountEur: number;
+  conversionRate: number;
+  custodianKey: SccgCustodianKey;
+  comments?: string;
+}): Promise<string | null> {
+  return runSafe(async () => {
+    const { graphPost, getSiteListUrlAsync } = await import("@/lib/graph");
+    const listUrl = await getSiteListUrlAsync("SCCG Expenses");
+    const custodian = SCCG_CUSTODIANS[input.custodianKey] || SCCG_CUSTODIANS.hasnain;
+    const fields: Record<string, unknown> = {
+      Title: input.title || input.details || input.expenseType,
+      ExpenseType: input.expenseType || "OPEX",
+      ExpenseDate: new Date(input.expenseDate || new Date().toISOString()).toISOString(),
+      Details: input.details || input.title,
+      Amount: Number(input.amountEur) || 0,
+      ConversionRate: Number(input.conversionRate) || 125,
+      Paidby: custodian.key === "rabiul" ? "Rabiul" : "Hasnain",
+      PaymentbyLookupId: Number(custodian.siteUserId),
+    };
+    if (input.expenseSubCategory) fields.ExpensesSubCategory = input.expenseSubCategory;
+    if (input.comments) fields.Comments = input.comments;
+    try {
+      const res = await graphPost<{ id: string }>(listUrl, { fields });
+      return String(res.id);
+    } catch {
+      const { PaymentbyLookupId: _unusedLookup, ...fallbackFields } = fields;
+      const res = await graphPost<{ id: string }>(listUrl, { fields: fallbackFields });
+      return String(res.id);
+    }
+  }, () => null);
+}
+
+export async function getSccgLegacyExpertPaymentRecords(
+  expertMap?: Map<string, string>
+): Promise<SccgLegacyExpertPaymentRecord[]> {
+  return runSafe(async () => {
+    const { graphGet, getSiteListUrlAsync } = await import("@/lib/graph");
+    const eMap = expertMap || (await getExpertPanelLookupMap());
+    const listUrl = await getSiteListUrlAsync("SCCG Expert Payment");
+    const res = await graphGet<{ value: Array<{ id: string; fields: Record<string, any> }> }>(
+      `${listUrl}?$expand=fields&$top=999`
+    );
+    return (res.value || []).map((item) => {
+      const f = item.fields || {};
+      const amountBdt = parseSpFormattedNum(f.SessionAmount);
+      const conversionRate = parseSpFormattedNum(f.EuroConvertrate) || 130;
+      const amountEur = parseSpFormattedNum(f.In_x0020_Euro) || (conversionRate > 0 ? amountBdt / conversionRate : 0);
+      const custodian = resolveCustodianFromLookupOrText(f.PaidByLookupId, null, null);
+      const expertLookupId = String(f.ExpertNameLookupId || "");
+      const expertName = eMap.get(expertLookupId) || `Expert #${expertLookupId || item.id}`;
+      return {
+        id: String(item.id),
+        title: String(f.Title || f.ServiceType || "Expert Payment"),
+        expertLookupId,
+        expertName,
+        serviceType: String(f.ServiceType || "Consultation"),
+        sessionId: f.SessionID ? String(f.SessionID) : undefined,
+        amountBdt,
+        conversionRate,
+        amountEur,
+        paidByLookupId: String(f.PaidByLookupId || custodian.siteUserId),
+        paidByTitle: custodian.title,
+        paidByEmail: custodian.email,
+        custodianKey: custodian.key,
+        createdAt: String(f.Created || new Date().toISOString()),
+      };
+    });
+  }, () => []);
+}
+

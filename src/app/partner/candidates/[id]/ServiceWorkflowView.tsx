@@ -1,15 +1,42 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useTransition } from "react";
 import Link from "next/link";
-import { Package, CreditCard, AlertCircle, Banknote, LockKeyhole, ShieldCheck, UserCheck } from "lucide-react";
+import { useRouter } from "next/navigation";
+import {
+  Package,
+  CreditCard,
+  AlertCircle,
+  Banknote,
+  LockKeyhole,
+  ShieldCheck,
+  UserCheck,
+  Pencil,
+  Trash2,
+  X,
+  Loader2,
+  Percent,
+  Euro,
+} from "lucide-react";
 import type { WorkflowCategory, CandidateService, CandidatePaymentStatus } from "@/types";
 import { WorkflowStepper } from "@/components/candidate/WorkflowStepper";
 import { CandidateStatusAdvancer } from "./CandidateStatusAdvancer";
 import { ServiceStatusAdvancer } from "./ServiceStatusAdvancer";
 import { PaymentNotificationModal } from "./PaymentNotificationModal";
-import { setCandidateSpecialApprovalAction } from "../actions";
+import {
+  setCandidateSpecialApprovalAction,
+  updateRegisteredServiceAction,
+  deleteRegisteredServiceAction,
+} from "../actions";
 import { getAllowedTransitions, formatStatusLabel } from "@/lib/engine/candidate-workflow";
+
+const WORKFLOW_CATEGORIES: WorkflowCategory[] = [
+  "Ausbildung",
+  "Study",
+  "Direct Employment",
+  "Language & Exam Prep",
+  "Add-on",
+];
 
 interface ServiceWorkflowViewProps {
   services: CandidateService[];
@@ -59,6 +86,9 @@ export function ServiceWorkflowView({
   exchangeRate,
   serviceUnlocked: serviceUnlockedProp,
 }: ServiceWorkflowViewProps) {
+  const router = useRouter();
+  const [isMutating, startMutation] = useTransition();
+
   // Selected service index — null means show primary candidate workflow
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
 
@@ -73,6 +103,96 @@ export function ServiceWorkflowView({
   // Admin "Special Approval" — unlock service start without payment
   const [serviceUnlocked, setServiceUnlocked] = useState<boolean>(!!serviceUnlockedProp);
   const [unlockPending, setUnlockPending] = useState(false);
+
+  // Edit Service Modal State
+  const [editingService, setEditingService] = useState<CandidateService | null>(null);
+  const [editServiceName, setEditServiceName] = useState("");
+  const [editPackageType, setEditPackageType] = useState<"all-inclusive" | "premium-bundle" | "add-on">("all-inclusive");
+  const [editWorkflowCategory, setEditWorkflowCategory] = useState<WorkflowCategory>("Ausbildung");
+  const [editQuantity, setEditQuantity] = useState<string>("1");
+  const [editBasePrice, setEditBasePrice] = useState<string>("0");
+  const [editDiscountType, setEditDiscountType] = useState<"none" | "percent" | "amount">("none");
+  const [editDiscountValue, setEditDiscountValue] = useState<string>("");
+  const [editError, setEditError] = useState<string | null>(null);
+
+  // Delete Service Confirmation Modal State
+  const [deletingService, setDeletingService] = useState<CandidateService | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  function openEditService(svc: CandidateService) {
+    setEditingService(svc);
+    setEditServiceName(svc.serviceName);
+    setEditPackageType(svc.packageType || "all-inclusive");
+    setEditWorkflowCategory((svc.workflowCategory || candidateWorkflowCategory) as WorkflowCategory);
+    setEditQuantity(String(svc.quantity || 1));
+    setEditBasePrice(String(svc.basePrice ?? svc.totalPrice ?? 0));
+    const rawSubtotal = (svc.basePrice || 0) * (svc.quantity || 1);
+    const diff = Math.round((rawSubtotal - (svc.totalPrice || 0)) * 100) / 100;
+    if (diff > 0.01) {
+      setEditDiscountType("amount");
+      setEditDiscountValue(String(diff));
+    } else {
+      setEditDiscountType("none");
+      setEditDiscountValue("");
+    }
+    setEditError(null);
+  }
+
+  const parsedEditQty = Math.max(1, parseInt(editQuantity, 10) || 1);
+  const parsedEditBase = Math.max(0, parseFloat(editBasePrice.replace(",", ".")) || 0);
+  const editSubtotal = Math.round(parsedEditBase * parsedEditQty * 100) / 100;
+  const parsedEditDisc = Math.max(0, parseFloat(editDiscountValue.replace(",", ".")) || 0);
+  const editDiscountEur =
+    editDiscountType === "percent"
+      ? Math.min(editSubtotal, Math.round(editSubtotal * (Math.min(100, parsedEditDisc) / 100) * 100) / 100)
+      : editDiscountType === "amount"
+      ? Math.min(editSubtotal, Math.round(parsedEditDisc * 100) / 100)
+      : 0;
+  const editFinalTotal = Math.max(0, Math.round((editSubtotal - editDiscountEur) * 100) / 100);
+
+  function handleSaveServiceEdit() {
+    if (!editingService) return;
+    if (!editServiceName.trim()) {
+      setEditError("Service name is required");
+      return;
+    }
+    setEditError(null);
+    startMutation(async () => {
+      const res = await updateRegisteredServiceAction({
+        candidateId,
+        serviceId: editingService.id,
+        serviceName: editServiceName.trim(),
+        packageType: editPackageType,
+        workflowCategory: editWorkflowCategory,
+        quantity: parsedEditQty,
+        basePrice: parsedEditBase,
+        totalPrice: editFinalTotal,
+      });
+      if (!res.success) {
+        setEditError(res.error || "Failed to update service");
+      } else {
+        setEditingService(null);
+        router.refresh();
+      }
+    });
+  }
+
+  function handleConfirmDeleteService() {
+    if (!deletingService) return;
+    setDeleteError(null);
+    startMutation(async () => {
+      const res = await deleteRegisteredServiceAction(candidateId, deletingService.id);
+      if (!res.success) {
+        setDeleteError(res.error || "Failed to delete service");
+      } else {
+        if (selectedIdx !== null && services[selectedIdx]?.id === deletingService.id) {
+          setSelectedIdx(null);
+        }
+        setDeletingService(null);
+        router.refresh();
+      }
+    });
+  }
 
   async function toggleSpecialApproval() {
     const next = !serviceUnlocked;
@@ -245,6 +365,7 @@ export function ServiceWorkflowView({
                 <th className="text-right px-4 py-2 font-medium text-muted-foreground">Qty</th>
                 <th className="text-right px-4 py-2 font-medium text-muted-foreground">Total</th>
                 <th className="text-right px-4 py-2 font-medium text-muted-foreground">Payment</th>
+                <th className="text-right px-4 py-2 font-medium text-muted-foreground">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y">
@@ -292,6 +413,31 @@ export function ServiceWorkflowView({
                         <Banknote className="w-3.5 h-3.5" />
                         Payment
                       </button>
+                    </td>
+                    <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditService(s)}
+                          title="Edit Service"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-900/30 dark:text-blue-400 dark:hover:bg-blue-900/50 transition-colors border border-blue-200 dark:border-blue-800"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeletingService(s);
+                            setDeleteError(null);
+                          }}
+                          title="Delete Service"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-red-50 text-red-700 hover:bg-red-100 dark:bg-red-900/30 dark:text-red-400 dark:hover:bg-red-900/50 transition-colors border border-red-200 dark:border-red-800"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Delete
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -438,6 +584,274 @@ export function ServiceWorkflowView({
           onClose={() => setAccountPaymentOpen(false)}
           onSuccess={handlePaymentSuccess}
         />
+      )}
+
+      {/* Edit Service Modal */}
+      {editingService && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="bg-background rounded-2xl shadow-2xl w-full max-w-lg border overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b">
+              <div className="flex items-center gap-2">
+                <Pencil className="w-5 h-5 text-blue-600" />
+                <h2 className="font-semibold text-foreground">Edit Registered Service</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingService(null)}
+                disabled={isMutating}
+                className="text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              {editError && (
+                <div className="flex items-center gap-2 text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl px-4 py-3">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{editError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-muted-foreground mb-1">
+                  Service Name
+                </label>
+                <input
+                  type="text"
+                  value={editServiceName}
+                  onChange={(e) => setEditServiceName(e.target.value)}
+                  className="w-full rounded-xl border bg-background px-3.5 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-muted-foreground mb-1">
+                    Workflow Category
+                  </label>
+                  <select
+                    value={editWorkflowCategory}
+                    onChange={(e) => setEditWorkflowCategory(e.target.value as WorkflowCategory)}
+                    className="w-full rounded-xl border bg-background px-3.5 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+                  >
+                    {WORKFLOW_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-muted-foreground mb-1">
+                    Package Type
+                  </label>
+                  <select
+                    value={editPackageType}
+                    onChange={(e) =>
+                      setEditPackageType(
+                        e.target.value as "all-inclusive" | "premium-bundle" | "add-on"
+                      )
+                    }
+                    className="w-full rounded-xl border bg-background px-3.5 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+                  >
+                    <option value="all-inclusive">All-Inclusive</option>
+                    <option value="premium-bundle">Premium Bundle</option>
+                    <option value="add-on">Add-On</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-muted-foreground mb-1">
+                    Quantity
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={editQuantity}
+                    onChange={(e) => setEditQuantity(e.target.value)}
+                    className="w-full rounded-xl border bg-background px-3.5 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-muted-foreground mb-1">
+                    Unit Price (€)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={editBasePrice}
+                    onChange={(e) => setEditBasePrice(e.target.value)}
+                    className="w-full rounded-xl border bg-background px-3.5 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+                  />
+                </div>
+              </div>
+
+              {/* Optional Discount Box */}
+              <div className="rounded-xl border bg-muted/20 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-foreground">Service Discount</span>
+                  <div className="inline-flex rounded-lg border bg-background p-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditDiscountType("none");
+                        setEditDiscountValue("");
+                      }}
+                      className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                        editDiscountType === "none"
+                          ? "bg-primary text-primary-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      None
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditDiscountType("percent")}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium transition-colors ${
+                        editDiscountType === "percent"
+                          ? "bg-primary text-primary-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      <Percent className="w-3 h-3" /> %
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditDiscountType("amount")}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium transition-colors ${
+                        editDiscountType === "amount"
+                          ? "bg-primary text-primary-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      <Euro className="w-3 h-3" /> Amount
+                    </button>
+                  </div>
+                </div>
+
+                {editDiscountType !== "none" && (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min={0}
+                      max={editDiscountType === "percent" ? 100 : editSubtotal}
+                      step="0.01"
+                      placeholder={
+                        editDiscountType === "percent"
+                          ? "Discount percentage (e.g. 10)"
+                          : "Discount amount in EUR (e.g. 50)"
+                      }
+                      value={editDiscountValue}
+                      onChange={(e) => setEditDiscountValue(e.target.value)}
+                      className="w-full rounded-xl border bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+                    />
+                  </div>
+                )}
+
+                <div className="pt-1 border-t flex items-center justify-between text-xs">
+                  <span className="text-muted-foreground">
+                    Subtotal: €{editSubtotal.toFixed(2)}
+                    {editDiscountEur > 0 && (
+                      <span className="text-emerald-600 dark:text-emerald-400 ml-2">
+                        (−€{editDiscountEur.toFixed(2)} discount)
+                      </span>
+                    )}
+                  </span>
+                  <span className="font-bold text-sm text-foreground">
+                    Final Total: €{editFinalTotal.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingService(null)}
+                  disabled={isMutating}
+                  className="px-4 py-2 rounded-xl border text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveServiceEdit}
+                  disabled={isMutating}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-colors disabled:opacity-50"
+                >
+                  {isMutating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Save Changes
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Service Confirmation Modal */}
+      {deletingService && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="bg-background rounded-2xl shadow-2xl w-full max-w-md border overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b">
+              <div className="flex items-center gap-2">
+                <Trash2 className="w-5 h-5 text-red-600" />
+                <h2 className="font-semibold text-foreground">Delete Registered Service</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeletingService(null)}
+                disabled={isMutating}
+                className="text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              {deleteError && (
+                <div className="flex items-center gap-2 text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl px-4 py-3">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{deleteError}</span>
+                </div>
+              )}
+
+              <p className="text-sm text-muted-foreground">
+                Are you sure you want to remove{" "}
+                <span className="font-semibold text-foreground">{deletingService.serviceName}</span>{" "}
+                (€{deletingService.totalPrice.toFixed(2)}) from{" "}
+                <span className="font-semibold text-foreground">{candidateName}</span>?
+              </p>
+              <p className="text-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl px-3.5 py-2.5">
+                The candidate&apos;s total service fee, required deposit, and revenue shares will be automatically recalculated.
+              </p>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDeletingService(null)}
+                  disabled={isMutating}
+                  className="px-4 py-2 rounded-xl border text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDeleteService}
+                  disabled={isMutating}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold hover:bg-red-700 transition-colors disabled:opacity-50"
+                >
+                  {isMutating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Delete Service
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -16,7 +16,9 @@ export default async function MarketplaceLayout({
   const user = await getEffectiveUser();
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-slate-900 selection:bg-[#0F4C81] selection:text-white">
+    <div
+      className="min-h-screen flex flex-col bg-white text-[#1d1d1f] selection:bg-[#0066cc] selection:text-white"
+    >
       {/* Top Navigation Bar with German Flag Ribbon and Login/Register */}
       <MarketplaceNavbar user={user} />
 
@@ -27,9 +29,6 @@ export default async function MarketplaceLayout({
 
       {/* Public Footer */}
       <footer className="border-t border-slate-200/80 bg-white mt-16 text-xs text-slate-600 shadow-sm">
-        {/* German Flag 4-color micro-bar */}
-        <div className="h-[3px] w-full bg-gradient-to-r from-[#111827] via-[#0F4C81] via-[#DC2626] to-[#F59E0B]" />
-
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8 mb-8 pb-8 border-b border-slate-100">
             <div className="flex items-start gap-3">
@@ -94,6 +93,9 @@ export default async function MarketplaceLayout({
               </Link>
               <Link href="/marketplace" className="hover:text-[#0F4C81] transition-colors">
                 Marketplace
+              </Link>
+              <Link href="/impressum" className="hover:text-[#0F4C81] transition-colors">
+                Impressum
               </Link>
             </div>
           </div>

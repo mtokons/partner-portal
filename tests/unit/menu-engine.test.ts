@@ -49,7 +49,8 @@ describe("menu-engine", () => {
 
   it("resolveMenu returns default items when no overrides", () => {
     const menu = resolveMenu("partner");
-    expect(menu.length).toBe(DEFAULT_MENUS.partner.length);
+    const enabledDefaults = DEFAULT_MENUS.partner.filter((m) => m.isEnabled);
+    expect(menu.length).toBe(enabledDefaults.length);
     expect(menu[0].key).toBe("partner.dashboard");
   });
 

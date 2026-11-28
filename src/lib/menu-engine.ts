@@ -2,8 +2,8 @@
 // Menu Engine — Dynamic menu resolution for all consoles
 // ============================================================
 // Default menus are defined per console below.
-// Admin can override via SharePoint "MenuConfig" list.
-// Resolution: role defaults → merge user overrides → final menu.
+// Admin can override console layouts and role/user menus through Firestore.
+// Resolution: console layout → role overrides → user overrides.
 // ============================================================
 
 import type { UserRole } from "@/types";
@@ -27,13 +27,15 @@ export interface MenuItem {
 
 export interface MenuConfigRecord {
   id: string;
-  scope: "role" | "user";
+  scope: "console" | "role" | "user";
+  consoleTarget?: ConsoleType;
   roleTarget?: string;
   userTarget?: string;
   menuKey: string;
   label: string;
   href: string;
   icon: string;
+  groupKey?: string;
   groupName: string;
   groupOrder: number;
   itemOrder: number;
@@ -88,6 +90,7 @@ const PARTNER_MENU: MenuItem[] = [
 
   // Marketplace
   { key: "partner.marketplace",     label: "Marketplace",        href: "/partner/marketplace",       icon: "ShoppingBag",     group: "marketplace",groupLabel: "Marketplace",        groupOrder: 3, itemOrder: 1, isEnabled: true, isDefault: true, isLocked: false },
+  { key: "partner.referrals",       label: "Referral & Promo Commission", href: "/referrals",        icon: "Share2",          group: "marketplace",groupLabel: "Marketplace",        groupOrder: 3, itemOrder: 2, isEnabled: true, isDefault: true, isLocked: false },
 
   // Account & Support
   { key: "partner.settings",        label: "Account Settings",   href: "/partner/settings",          icon: "Settings",        group: "account",    groupLabel: "Account",            groupOrder: 4, itemOrder: 1, isEnabled: true, isDefault: true, isLocked: false },
@@ -149,6 +152,7 @@ const ADMIN_MENU: MenuItem[] = [
   { key: "admin.register",          label: "Register Candidate", href: "/admin/candidates/new",      icon: "UserPlus",        group: "sales",      groupLabel: "Sales & CRM",        groupOrder: 4, itemOrder: 2, isEnabled: true, isDefault: true, isLocked: false },
   { key: "admin.orders",            label: "All Orders",         href: "/admin/orders",              icon: "ShoppingCart",    group: "sales",      groupLabel: "Sales & CRM",        groupOrder: 4, itemOrder: 3, isEnabled: true, isDefault: true, isLocked: false },
   { key: "admin.sessions",          label: "All Sessions",       href: "/admin/sessions",            icon: "Calendar",        group: "sales",      groupLabel: "Sales & CRM",        groupOrder: 4, itemOrder: 4, isEnabled: true, isDefault: true, isLocked: false },
+  { key: "admin.session-tracker",   label: "Session Tracker",    href: "/sccg/session-tracker",      icon: "BarChart3",       group: "sales",      groupLabel: "Sales & CRM",        groupOrder: 4, itemOrder: 4.5, isEnabled: true, isDefault: true, isLocked: false },
   { key: "admin.bookings",          label: "Bookings & Leads",   href: "/sales/bookings",            icon: "CalendarCheck",   group: "sales",      groupLabel: "Sales & CRM",        groupOrder: 4, itemOrder: 5, isEnabled: true, isDefault: true, isLocked: false },
 
   // Finance
@@ -158,6 +162,7 @@ const ADMIN_MENU: MenuItem[] = [
   { key: "admin.payouts",           label: "Payouts",            href: "/admin/payouts",             icon: "Wallet",          group: "finance",    groupLabel: "Finance",            groupOrder: 5, itemOrder: 4, isEnabled: true, isDefault: true, isLocked: false },
   { key: "admin.expert-payments",   label: "Expert Payments",    href: "/admin/expert-payments",     icon: "CreditCard",      group: "finance",    groupLabel: "Finance",            groupOrder: 5, itemOrder: 5, isEnabled: true, isDefault: true, isLocked: false },
   { key: "admin.reports",           label: "Financial Reports",  href: "/admin/reports",             icon: "BarChart3",       group: "finance",    groupLabel: "Finance",            groupOrder: 5, itemOrder: 6, isEnabled: true, isDefault: true, isLocked: false },
+  { key: "admin.power-bi",          label: "Power BI & Gateway P&L", href: "/sccg/power-bi",         icon: "ChartNoAxesCombined", group: "finance", groupLabel: "Finance",            groupOrder: 5, itemOrder: 6.5, isEnabled: true, isDefault: true, isLocked: false },
 
   // Wallet & Rewards
   { key: "admin.wallets",           label: "Manage Wallets",     href: "/admin/wallets",             icon: "Wallet",          group: "wallet",     groupLabel: "Wallet & Rewards",   groupOrder: 6, itemOrder: 1, isEnabled: true, isDefault: true, isLocked: false },
@@ -171,9 +176,10 @@ const ADMIN_MENU: MenuItem[] = [
   { key: "admin.commission-rules",  label: "Commission Rules",   href: "/admin/commission-rules",    icon: "DollarSign",      group: "marketing",  groupLabel: "Marketing",          groupOrder: 7, itemOrder: 4, isEnabled: true, isDefault: true, isLocked: false },
   { key: "admin.commissions",       label: "Commission Ledger",  href: "/admin/commissions",         icon: "FileText",        group: "marketing",  groupLabel: "Marketing",          groupOrder: 7, itemOrder: 5, isEnabled: true, isDefault: true, isLocked: false },
 
-  // HR
+  //HR
   { key: "admin.hr",                label: "HR Dashboard",       href: "/admin/hr",                  icon: "Building2",       group: "hr",         groupLabel: "Human Resources",    groupOrder: 8, itemOrder: 1, isEnabled: true, isDefault: true, isLocked: false },
-  { key: "admin.hr.employees",      label: "Employees",          href: "/admin/hr/employees",        icon: "Users",           group: "hr",         groupLabel: "Human Resources",    groupOrder: 8, itemOrder: 2, isEnabled: true, isDefault: true, isLocked: false },
+  { key: "admin.hr.employees",      label: "Employees",          href: "/sccg/hr/employees",         icon: "Users",           group: "hr",         groupLabel: "Human Resources",    groupOrder: 8, itemOrder: 2, isEnabled: true, isDefault: true, isLocked: false },
+  { key: "admin.hr.payroll",        label: "Payroll & Salary Slips", href: "/sccg/hr/payroll",       icon: "HandCoins",       group: "hr",         groupLabel: "Human Resources",    groupOrder: 8, itemOrder: 2.5, isEnabled: true, isDefault: true, isLocked: false },
   { key: "admin.availability",      label: "Team Availability",  href: "/admin/availability",        icon: "CalendarCheck",   group: "hr",         groupLabel: "Human Resources",    groupOrder: 8, itemOrder: 3, isEnabled: true, isDefault: true, isLocked: false },
 
   // School
@@ -191,10 +197,12 @@ const ADMIN_MENU: MenuItem[] = [
 
   // Administration
   { key: "admin.send-email",        label: "Send Email",         href: "/admin/send-email",          icon: "Mail",            group: "admin",      groupLabel: "Administration",     groupOrder: 10, itemOrder: 1, isEnabled: true, isDefault: true, isLocked: false },
+  { key: "admin.mailbox",           label: "Portal Mailbox",     href: "/admin/mailbox",             icon: "Mail",            group: "admin",      groupLabel: "Administration",     groupOrder: 10, itemOrder: 1.2, isEnabled: true, isDefault: true, isLocked: false },
+  { key: "admin.official-documents", label: "Official Documents", href: "/admin/official-documents", icon: "FolderOpen",      group: "admin",      groupLabel: "Administration",     groupOrder: 10, itemOrder: 1.3, isEnabled: true, isDefault: true, isLocked: false },
   { key: "admin.onedrive-to-telegram", label: "OneDrive to Telegram", href: "/admin/onedrive-to-telegram", icon: "Send", group: "admin", groupLabel: "Administration", groupOrder: 10, itemOrder: 1.5, isEnabled: true, isDefault: true, isLocked: false },
   { key: "admin.email-templates",   label: "Email Templates",    href: "/admin/email-templates",     icon: "FileText",        group: "admin",      groupLabel: "Administration",     groupOrder: 10, itemOrder: 2, isEnabled: true, isDefault: true, isLocked: false },
   { key: "admin.helpdesk",          label: "Helpdesk",           href: "/admin/helpdesk",            icon: "LifeBuoy",        group: "admin",      groupLabel: "Administration",     groupOrder: 10, itemOrder: 3, isEnabled: true, isDefault: true, isLocked: false },
-  { key: "admin.menu-config",       label: "Menu Configuration", href: "/admin/menu-config",         icon: "Settings",        group: "admin",      groupLabel: "Administration",     groupOrder: 10, itemOrder: 4, isEnabled: true, isDefault: true, isLocked: true },
+  { key: "admin.menu-config",       label: "Menu Management",    href: "/admin/menu-management",     icon: "FolderOpen",      group: "admin",      groupLabel: "Administration",     groupOrder: 10, itemOrder: 4, isEnabled: true, isDefault: true, isLocked: true },
   { key: "admin.data-sources",      label: "Data Sources",       href: "/admin/data-sources",        icon: "Database",        group: "admin",      groupLabel: "Administration",     groupOrder: 10, itemOrder: 5, isEnabled: true, isDefault: true, isLocked: false },
   { key: "admin.activity-log",      label: "Activity Log",       href: "/admin/activity-log",        icon: "ScrollText",      group: "admin",      groupLabel: "Administration",     groupOrder: 10, itemOrder: 6, isEnabled: true, isDefault: true, isLocked: false },
   { key: "admin.manual",            label: "User Manual",         href: "/user-manual",               icon: "BookOpen",        group: "admin",      groupLabel: "Administration",     groupOrder: 10, itemOrder: 7, isEnabled: true, isDefault: true, isLocked: false },
@@ -206,6 +214,7 @@ const CUSTOMER_MENU: MenuItem[] = [
   { key: "customer.timeline",       label: "My Timeline",        href: "/customer/timeline",         icon: "ClipboardList",   group: "main",       groupLabel: "Main Console",       groupOrder: 1, itemOrder: 3, isEnabled: true, isDefault: true, isLocked: false },
   { key: "customer.packages",       label: "My Packages",        href: "/customer/packages",         icon: "Package",         group: "main",       groupLabel: "Main Console",       groupOrder: 1, itemOrder: 4, isEnabled: true, isDefault: true, isLocked: false },
   { key: "customer.marketplace",   label: "Marketplace",        href: "/partner/marketplace",       icon: "ShoppingBag",     group: "main",       groupLabel: "Main Console",       groupOrder: 1, itemOrder: 4.5, isEnabled: true, isDefault: true, isLocked: false },
+  { key: "customer.referrals",     label: "Refer & Earn Commission", href: "/referrals",          icon: "Share2",          group: "main",       groupLabel: "Main Console",       groupOrder: 1, itemOrder: 4.8, isEnabled: true, isDefault: true, isLocked: false },
   { key: "customer.courses",        label: "My Courses",         href: "/customer/school",           icon: "GraduationCap",   group: "main",       groupLabel: "Main Console",       groupOrder: 1, itemOrder: 5, isEnabled: true, isDefault: true, isLocked: false },
   { key: "customer.sessions",       label: "My Session",         href: "/customer/sessions",         icon: "Calendar",        group: "main",       groupLabel: "Main Console",       groupOrder: 1, itemOrder: 6, isEnabled: true, isDefault: true, isLocked: false },
   { key: "customer.messages",       label: "Messages",           href: "/customer/messages",         icon: "MessageSquare",   group: "communication", groupLabel: "Communication",   groupOrder: 2, itemOrder: 1, isEnabled: true, isDefault: true, isLocked: false },
@@ -222,6 +231,7 @@ const EXPERT_MENU: MenuItem[] = [
   { key: "expert.tasks",            label: "My Tasks",           href: "/expert/tasks",              icon: "ClipboardList",   group: "main",       groupLabel: "Main Console",       groupOrder: 1, itemOrder: 2, isEnabled: true, isDefault: true, isLocked: false },
   { key: "expert.candidates",       label: "My Candidates",      href: "/expert/candidates",         icon: "UserSquare",      group: "main",       groupLabel: "Main Console",       groupOrder: 1, itemOrder: 3, isEnabled: true, isDefault: true, isLocked: false },
   { key: "expert.marketplace",     label: "Marketplace",        href: "/partner/marketplace",       icon: "ShoppingBag",     group: "main",       groupLabel: "Main Console",       groupOrder: 1, itemOrder: 3.5, isEnabled: true, isDefault: true, isLocked: false },
+  { key: "expert.referrals",       label: "Referral & Promo Commission", href: "/referrals",        icon: "Share2",          group: "main",       groupLabel: "Main Console",       groupOrder: 1, itemOrder: 3.8, isEnabled: true, isDefault: true, isLocked: false },
   { key: "expert.payments",         label: "My Earnings",        href: "/expert/payments",           icon: "CreditCard",      group: "finance",    groupLabel: "Finance",            groupOrder: 2, itemOrder: 1, isEnabled: true, isDefault: true, isLocked: false },
   { key: "expert.notifications",    label: "Notifications",      href: "/expert/notifications",      icon: "Bell",            group: "account",    groupLabel: "Account",            groupOrder: 3, itemOrder: 1, isEnabled: true, isDefault: true, isLocked: false },
   { key: "expert.manual",           label: "User Manual",         href: "/user-manual",               icon: "BookOpen",        group: "account",    groupLabel: "Account",            groupOrder: 3, itemOrder: 2, isEnabled: true, isDefault: true, isLocked: false },
@@ -318,6 +328,7 @@ const AUSBILDUNG_PARTNER_MENU: MenuItem[] = [
 const SCCG_MENU: MenuItem[] = [
   // Main Console
   { key: "sccg.dashboard",   label: "Dashboard",         href: "/sccg/dashboard", icon: "LayoutDashboard", group: "main", groupLabel: "Main Console", groupOrder: 1, itemOrder: 1, isEnabled: true, isDefault: true, isLocked: true },
+  { key: "sccg.power-bi",    label: "Power BI Analytics",href: "/sccg/power-bi",  icon: "ChartNoAxesCombined", group: "main", groupLabel: "Main Console", groupOrder: 1, itemOrder: 1.5, isEnabled: true, isDefault: true, isLocked: false },
   { key: "sccg.tasks",       label: "Task Board",        href: "/sccg/tasks",     icon: "ClipboardList",   group: "main", groupLabel: "Main Console", groupOrder: 1, itemOrder: 2, isEnabled: true, isDefault: true, isLocked: false },
   { key: "sccg.dev-board",   label: "Project Dev Board", href: "/sccg/dev-board", icon: "FolderGit2",      group: "main", groupLabel: "Main Console", groupOrder: 1, itemOrder: 3, isEnabled: true, isDefault: true, isLocked: false },
 
@@ -338,6 +349,7 @@ const SCCG_MENU: MenuItem[] = [
   { key: "sccg.timeline",       label: "Client Service Timeline",href: "/sccg/timeline",       icon: "GanttChartSquare", group: "operation", groupLabel: "Operation", groupOrder: 3, itemOrder: 1, isEnabled: true, isDefault: true, isLocked: false },
   { key: "sccg.assign-expert",  label: "Assign Expert",         href: "/sccg/assign-expert",   icon: "UserCheck",    group: "operation", groupLabel: "Operation", groupOrder: 3, itemOrder: 2, isEnabled: true, isDefault: true, isLocked: false },
   { key: "sccg.sessions",       label: "Expert Session Overview",href: "/sccg/sessions",       icon: "CalendarClock",group: "operation", groupLabel: "Operation", groupOrder: 3, itemOrder: 3, isEnabled: true, isDefault: true, isLocked: false },
+  { key: "sccg.session-tracker",label: "Session Tracker",       href: "/sccg/session-tracker", icon: "BarChart3",    group: "operation", groupLabel: "Operation", groupOrder: 3, itemOrder: 4, isEnabled: true, isDefault: true, isLocked: false },
 
   // 4. Candidate Bank
   { key: "sccg.gdpr",      label: "GDPR Compliance",       href: "/admin/gdpr",     icon: "ShieldAlert", group: "bank", groupLabel: "Candidate Bank", groupOrder: 4, itemOrder: 1, isEnabled: true, isDefault: true, isLocked: false },
@@ -355,6 +367,7 @@ const SCCG_MENU: MenuItem[] = [
   { key: "sccg.bookings",    label: "Booking & Lead",         href: "/sales/bookings",   icon: "CalendarCheck", group: "sales", groupLabel: "Sales & Marketing", groupOrder: 6, itemOrder: 2, isEnabled: true, isDefault: true, isLocked: false },
   { key: "sccg.promotions",  label: "Current Campaign",       href: "/admin/promotions", icon: "Megaphone",     group: "sales", groupLabel: "Sales & Marketing", groupOrder: 6, itemOrder: 3, isEnabled: true, isDefault: true, isLocked: false },
   { key: "sccg.promo-codes", label: "Promo Codes",            href: "/admin/promo-codes",icon: "Tag",           group: "sales", groupLabel: "Sales & Marketing", groupOrder: 6, itemOrder: 4, isEnabled: true, isDefault: true, isLocked: false },
+  { key: "sccg.referrals",   label: "Referral & Promoter System", href: "/sccg/referrals", icon: "Share2",    group: "sales", groupLabel: "Sales & Marketing", groupOrder: 6, itemOrder: 4.5, isEnabled: true, isDefault: true, isLocked: false },
   { key: "sccg.marketing-materials", label: "Marketing Materials", href: "/sccg/marketing-materials", icon: "FolderOpen", group: "sales", groupLabel: "Sales & Marketing", groupOrder: 6, itemOrder: 5, isEnabled: true, isDefault: true, isLocked: false, adminOnly: true },
   { key: "sccg.whatsapp-group", label: "WhatsApp Group", href: "/sccg/whatsapp-group", icon: "MessageSquare", group: "sales", groupLabel: "Sales & Marketing", groupOrder: 6, itemOrder: 6, isEnabled: true, isDefault: true, isLocked: false, adminOnly: true },
 
@@ -367,11 +380,12 @@ const SCCG_MENU: MenuItem[] = [
   { key: "sccg.refunds",    label: "Refund",           href: "/sccg/refunds",     icon: "Undo2",      group: "finance", groupLabel: "Finance", groupOrder: 7, itemOrder: 6, isEnabled: true, isDefault: true, isLocked: false },
   { key: "sccg.income",    label: "Income Entry",     href: "/sccg/finance/income",    icon: "TrendingUp",  group: "finance", groupLabel: "Finance", groupOrder: 7, itemOrder: 7, isEnabled: true, isDefault: true, isLocked: false },
   { key: "sccg.expenses",   label: "Expenses",         href: "/sccg/finance/expenses", icon: "ReceiptText", group: "finance", groupLabel: "Finance", groupOrder: 7, itemOrder: 8, isEnabled: true, isDefault: true, isLocked: false },
-  { key: "sccg.reports",    label: "Reports",          href: "/sccg/finance/reports",    icon: "BarChart3",  group: "finance", groupLabel: "Finance", groupOrder: 7, itemOrder: 9, isEnabled: true, isDefault: true, isLocked: false },
+  { key: "sccg.reports",    label: "Reports & Power BI", href: "/sccg/finance/reports", icon: "BarChart3", group: "finance", groupLabel: "Finance", groupOrder: 7, itemOrder: 9, isEnabled: true, isDefault: true, isLocked: false },
 
   // 7. Human Resource
   { key: "sccg.hr", label: "HR Dashboard", href: "/sccg/hr", icon: "Building2", group: "hr", groupLabel: "Human Resource", groupOrder: 8, itemOrder: 1, isEnabled: true, isDefault: true, isLocked: false },
   { key: "sccg.hr.employees", label: "Employees", href: "/sccg/hr/employees", icon: "Users", group: "hr", groupLabel: "Human Resource", groupOrder: 8, itemOrder: 2, isEnabled: true, isDefault: true, isLocked: false },
+  { key: "sccg.hr.payroll", label: "Payroll & Salary Slips", href: "/sccg/hr/payroll", icon: "HandCoins", group: "hr", groupLabel: "Human Resource", groupOrder: 8, itemOrder: 2.5, isEnabled: true, isDefault: true, isLocked: false, adminOnly: true },
   { key: "sccg.availability", label: "Team Availability", href: "/sccg/availability", icon: "CalendarCheck", group: "hr", groupLabel: "Human Resource", groupOrder: 8, itemOrder: 3, isEnabled: true, isDefault: true, isLocked: false },
 
   // 8. Language School
@@ -393,7 +407,10 @@ const SCCG_MENU: MenuItem[] = [
   // 10. Administration (Admin only)
   { key: "sccg.users",        label: "User Management",     href: "/admin/users",        icon: "Users",     group: "admin", groupLabel: "Administration", groupOrder: 11, itemOrder: 1, isEnabled: true, isDefault: true, isLocked: false, adminOnly: true },
   { key: "sccg.menu-config",  label: "Role & Access",       href: "/sccg/access-control", icon: "Settings",  group: "admin", groupLabel: "Administration", groupOrder: 11, itemOrder: 2, isEnabled: true, isDefault: true, isLocked: false, adminOnly: true },
+  { key: "sccg.menu-management", label: "Menu Management",   href: "/admin/menu-management", icon: "FolderOpen", group: "admin", groupLabel: "Administration", groupOrder: 11, itemOrder: 2.5, isEnabled: true, isDefault: true, isLocked: true, adminOnly: true },
   { key: "sccg.activity-log", label: "User Activity Log",   href: "/admin/activity-log", icon: "ScrollText",group: "admin", groupLabel: "Administration", groupOrder: 11, itemOrder: 3, isEnabled: true, isDefault: true, isLocked: false, adminOnly: true },
+  { key: "sccg.mailbox",      label: "Portal Mailbox",      href: "/admin/mailbox",      icon: "Mail",      group: "admin", groupLabel: "Administration", groupOrder: 11, itemOrder: 3.5, isEnabled: true, isDefault: true, isLocked: false, adminOnly: true },
+  { key: "sccg.official-documents", label: "Official Documents", href: "/admin/official-documents", icon: "FolderOpen", group: "admin", groupLabel: "Administration", groupOrder: 11, itemOrder: 3.7, isEnabled: true, isDefault: true, isLocked: false, adminOnly: true },
   { key: "sccg.data-sources", label: "System Settings",     href: "/admin/data-sources", icon: "Database",  group: "admin", groupLabel: "Administration", groupOrder: 11, itemOrder: 4, isEnabled: true, isDefault: true, isLocked: false, adminOnly: true },
 ];
 
@@ -518,10 +535,16 @@ export function resolveMenu(
         item.label = override.label || item.label;
         item.itemOrder = override.itemOrder ?? item.itemOrder;
         item.groupOrder = override.groupOrder ?? item.groupOrder;
+        if (override.scope === "console") {
+          item.group = override.groupKey || item.group;
+          item.groupLabel = override.groupName || item.groupLabel;
+        }
       } else {
         menuMap.set(override.menuKey, {
           ...catalogItem,
           label: override.label || catalogItem.label,
+          ...(override.scope === "console" && override.groupKey ? { group: override.groupKey } : {}),
+          ...(override.scope === "console" && override.groupName ? { groupLabel: override.groupName } : {}),
           groupOrder: override.groupOrder ?? catalogItem.groupOrder,
           itemOrder: override.itemOrder ?? catalogItem.itemOrder,
           isEnabled: override.isEnabled,
@@ -552,6 +575,18 @@ export function resolveMenu(
         });
       }
     }
+  }
+
+  // Console-wide layout is authoritative for the console's default menu items.
+  for (const override of [...(roleOverrides || []), ...(userOverrides || [])].filter((item) => item.scope === "console")) {
+    const item = menuMap.get(override.menuKey);
+    if (!item) continue;
+    if (!item.isLocked) item.isEnabled = override.isEnabled;
+    item.label = override.label || item.label;
+    item.group = override.groupKey || item.group;
+    item.groupLabel = override.groupName || item.groupLabel;
+    item.groupOrder = override.groupOrder ?? item.groupOrder;
+    item.itemOrder = override.itemOrder ?? item.itemOrder;
   }
 
   // Filter to enabled only, then sort. Also drop items whose target route

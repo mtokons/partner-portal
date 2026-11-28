@@ -90,28 +90,28 @@ export default async function SccgDashboardPage() {
             label="Total Revenue / Income"
             value={eur(totalRevenue)}
             icon={<Euro className="h-5 w-5" />}
-            accent="from-emerald-500 to-green-700"
+            accent="bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
             href="/sccg/finance"
           />
           <MetricCard
             label="Total Due Amount"
             value={eur(totalDue)}
             icon={<AlertTriangle className="h-5 w-5" />}
-            accent="from-amber-500 to-orange-700"
+            accent="bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
             href="/sccg/finance/payments"
           />
           <MetricCard
             label="Total Registered Clients"
             value={totalClients.toLocaleString()}
             icon={<Users className="h-5 w-5" />}
-            accent="from-indigo-500 to-blue-700"
+            accent="bg-primary/10 text-primary"
             href="/sccg/candidates"
           />
           <MetricCard
             label="Active Partners"
             value={activePartners.toLocaleString()}
             icon={<Building2 className="h-5 w-5" />}
-            accent="from-fuchsia-500 to-purple-700"
+            accent="bg-primary/10 text-primary"
             href="/sccg/partner-performance"
           />
         </div>
@@ -121,21 +121,21 @@ export default async function SccgDashboardPage() {
             label="Total Registered Clients"
             value={totalClients.toLocaleString()}
             icon={<Users className="h-5 w-5" />}
-            accent="from-indigo-500 to-blue-700"
+            accent="bg-primary/10 text-primary"
             href="/sccg/candidates"
           />
           <MetricCard
             label="Current Partners"
             value={activePartners.toLocaleString()}
             icon={<Building2 className="h-5 w-5" />}
-            accent="from-fuchsia-500 to-purple-700"
+            accent="bg-primary/10 text-primary"
             href="/sccg/partner-performance"
           />
           <MetricCard
             label="Today's Due Payments"
             value={`${dueToday.length} · ${eur(dueTodayAmount)}`}
             icon={<CalendarClock className="h-5 w-5" />}
-            accent="from-amber-500 to-orange-700"
+            accent="bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
             href="/sccg/finance/payments"
           />
         </div>
@@ -196,7 +196,7 @@ function MetricCard({
   href?: string;
 }) {
   const cardContent = (
-    <Card className="group overflow-hidden transition-all duration-200 hover:shadow-lg hover:border-primary/50 cursor-pointer hover:scale-[1.01]">
+    <Card className="group overflow-hidden transition-colors duration-200 hover:border-primary/50 cursor-pointer">
       <CardContent className="p-5">
         <div className="flex items-start justify-between">
           <span className="text-sm font-medium text-muted-foreground group-hover:text-foreground transition-colors flex items-center gap-1.5">
@@ -205,7 +205,7 @@ function MetricCard({
               <ArrowRight className="h-3.5 w-3.5 opacity-0 group-hover:opacity-100 transition-all duration-200 transform -translate-x-1 group-hover:translate-x-0 text-primary shrink-0" />
             )}
           </span>
-          <span className={`rounded-lg bg-gradient-to-br ${accent} p-2 text-white shadow-sm group-hover:scale-105 transition-transform`}>{icon}</span>
+          <span className={`rounded-md ${accent} p-2 transition-colors`}>{icon}</span>
         </div>
         <div className="mt-3 text-2xl font-bold text-foreground">{value}</div>
       </CardContent>

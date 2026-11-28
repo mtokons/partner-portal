@@ -1,32 +1,24 @@
-import { requirePermission } from "@/lib/permissions";
-import { getCandidates, getExpenses, getPartners, getSalesOrders } from "@/lib/sharepoint";
+import { requireSccgAccess } from "@/lib/admin-guard";
+import { fetchPowerBiDatasetAction } from "./actions";
 import FinanceReportsClient from "./FinanceReportsClient";
 
 export const dynamic = "force-dynamic";
 
 export default async function FinanceReportsPage() {
-  await requirePermission("report.financial");
-  
-  const [candidates, expenses, partners, orders] = await Promise.all([
-    getCandidates(),
-    getExpenses(),
-    getPartners(),
-    getSalesOrders()
-  ]);
+  await requireSccgAccess();
+  const res = await fetchPowerBiDatasetAction();
+
+  if (!res.success || !res.data) {
+    return (
+      <div className="rounded-2xl border border-destructive/40 bg-destructive/5 p-6 text-sm text-destructive">
+        {res.error || "Failed to load Power BI & Finance analytics."}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
-      <h1 className="text-3xl font-bold tracking-tight">Finance Reports</h1>
-      <p className="text-muted-foreground">
-        Analyze daily, monthly, yearly, and custom income & expense data.
-      </p>
-      
-      <FinanceReportsClient 
-        candidates={candidates} 
-        expenses={expenses} 
-        partners={partners}
-        orders={orders}
-      />
+      <FinanceReportsClient {...res.data} />
     </div>
   );
 }

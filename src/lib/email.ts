@@ -96,6 +96,101 @@ export async function sendEmailViaGraph(params: SendEmailParams): Promise<void> 
   }
 }
 
+export interface SendMimeCalendarEmailParams {
+  fromEmail?: string;
+  fromName?: string;
+  to: Array<{ email: string; name?: string }>;
+  cc?: Array<{ email: string; name?: string }>;
+  subject: string;
+  htmlBody: string;
+  icsContent: string;
+  method?: "REQUEST" | "CANCEL" | "PUBLISH";
+  attachmentName?: string;
+}
+
+function encodeMimeHeader(value: string): string {
+  const clean = value.replace(/[\r\n]+/g, " ").trim();
+  return /^[\x20-\x7E]*$/.test(clean)
+    ? clean
+    : `=?UTF-8?B?${Buffer.from(clean, "utf8").toString("base64")}?=`;
+}
+
+function formatMimeAddress(addr: { email: string; name?: string }): string {
+  const email = addr.email.trim();
+  const name = (addr.name || "").replace(/[\r\n"]+/g, " ").trim();
+  if (!name || name.toLowerCase() === email.toLowerCase()) return `<${email}>`;
+  return `${encodeMimeHeader(name)} <${email}>`;
+}
+
+function chunkBase64(b64: string): string {
+  return (b64.match(/.{1,76}/g) || [b64]).join("\r\n");
+}
+
+/**
+ * Send a raw MIME email containing both an inline `text/calendar; method=REQUEST`
+ * alternative part (so Exchange/Outlook/Gmail auto-book the event on recipients'
+ * calendars with Accept/Decline & Teams Join buttons) and a downloadable `.ics` attachment.
+ */
+export async function sendMimeCalendarEmailViaGraph(params: SendMimeCalendarEmailParams): Promise<void> {
+  const { getGraphClient } = await import("./graph");
+  const sender = params.fromEmail || DEFAULT_SENDER;
+  const senderName = params.fromName || "SCCG Career Lab Germany";
+  const method = params.method || "REQUEST";
+  const attName = params.attachmentName || "invite.ics";
+
+  const mixedBoundary = `mixed_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  const altBoundary = `alt_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
+  const htmlB64 = chunkBase64(Buffer.from(params.htmlBody, "utf8").toString("base64"));
+  const icsB64 = chunkBase64(Buffer.from(params.icsContent, "utf8").toString("base64"));
+
+  const headers = [
+    `From: ${formatMimeAddress({ email: sender, name: senderName })}`,
+    `To: ${params.to.map(formatMimeAddress).join(", ")}`,
+    ...(params.cc && params.cc.length > 0 ? [`Cc: ${params.cc.map(formatMimeAddress).join(", ")}`] : []),
+    `Subject: ${encodeMimeHeader(params.subject)}`,
+    "MIME-Version: 1.0",
+    `Content-Type: multipart/mixed; boundary="${mixedBoundary}"`,
+  ];
+
+  const mime = [
+    ...headers,
+    "",
+    `--${mixedBoundary}`,
+    `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
+    "",
+    `--${altBoundary}`,
+    'Content-Type: text/html; charset="utf-8"',
+    "Content-Transfer-Encoding: base64",
+    "",
+    htmlB64,
+    "",
+    `--${altBoundary}`,
+    `Content-Type: text/calendar; charset="utf-8"; method=${method}`,
+    "Content-Transfer-Encoding: base64",
+    "",
+    icsB64,
+    "",
+    `--${altBoundary}--`,
+    "",
+    `--${mixedBoundary}`,
+    `Content-Type: application/ics; name="${attName}"`,
+    `Content-Disposition: attachment; filename="${attName}"`,
+    "Content-Transfer-Encoding: base64",
+    "",
+    icsB64,
+    "",
+    `--${mixedBoundary}--`,
+    "",
+  ].join("\r\n");
+
+  const client = await getGraphClient();
+  await client
+    .api(`/users/${sender}/sendMail`)
+    .header("Content-Type", "text/plain")
+    .post(Buffer.from(mime, "utf8").toString("base64"));
+}
+
 // ── Email Templates ──
 
 export function buildWelcomeCustomerEmail(data: {
@@ -764,20 +859,22 @@ export async function buildSessionEmailTemplateAsync(data: {
     : null;
   const validEnd = endDate && !Number.isNaN(endDate.getTime()) ? endDate : null;
 
-  const fmtDateTime = (d: Date) =>
-    d.toLocaleString("en-GB", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+  const { BOOKING_TZ, DHAKA_TZ, formatDualIsoDateTime, formatIsoInTimeZone } = await import(
+    "@/lib/session-booking-shared"
+  );
 
-  const startFormatted = validStart ? fmtDateTime(validStart) : "TBD";
-  const endFormatted = validEnd ? fmtDateTime(validEnd) : "TBD";
-  const when = validStart && validEnd
-    ? `${startFormatted} — ${endFormatted} (1 Hour)`
-    : startFormatted;
+  const dualStart = validStart ? formatDualIsoDateTime(validStart.toISOString(), fixedDurationMinutes) : null;
+  const bdEndInfo = validEnd ? formatIsoInTimeZone(validEnd.toISOString(), DHAKA_TZ) : null;
+  const deEndInfo = validEnd ? formatIsoInTimeZone(validEnd.toISOString(), BOOKING_TZ) : null;
+
+  const startFormatted = dualStart
+    ? `${dualStart.dhakaLine} · ${dualStart.berlinLine}`
+    : "TBD";
+  const endFormatted =
+    bdEndInfo && deEndInfo
+      ? `${bdEndInfo.dateStr} ${bdEndInfo.timeStr} BD Time · ${deEndInfo.timeStr} ${deEndInfo.tzShort}`
+      : "TBD";
+  const when = dualStart ? `${dualStart.combined} (${fixedDurationMinutes} min)` : startFormatted;
 
   const meetingUrl = data.meetingUrl || "https://teams.microsoft.com";
 
@@ -799,8 +896,11 @@ export async function buildSessionEmailTemplateAsync(data: {
   const meetingHtml = `
     <div style="background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 18px; margin: 20px 0; text-align: center;">
       <h4 style="margin: 0 0 8px; color: #1e40af; font-size: 15px;">📹 Microsoft Teams Online Meeting (1 Hour)</h4>
+      <p style="margin: 0 0 4px; font-size: 13px; color: #1e3a8a;">
+        <strong>🇧🇩 Bangladesh Time:</strong> ${dualStart ? dualStart.dhakaLine : "TBD"}
+      </p>
       <p style="margin: 0 0 10px; font-size: 13px; color: #1e3a8a;">
-        <strong>Start:</strong> ${startFormatted} &nbsp;|&nbsp; <strong>End:</strong> ${endFormatted}
+        <strong>🇩🇪 German Time:</strong> ${dualStart ? dualStart.berlinLine : "TBD"}
       </p>
       <div style="margin: 12px 0;">
         <a href="${meetingUrl}" style="display: inline-block; background: linear-gradient(135deg, #4f46e5, #2563eb); color: #ffffff; padding: 12px 28px; border-radius: 8px; text-decoration: none; font-weight: bold; font-size: 15px;">Join Microsoft Teams Meeting</a>
@@ -866,12 +966,12 @@ export async function buildSessionEmailTemplateAsync(data: {
             <td style="padding: 8px 0; font-weight: 600; color: #0f172a;">Session #${data.sessionNumber}: ${sessionHeading}</td>
           </tr>
           <tr style="border-bottom: 1px solid #f1f5f9;">
-            <td style="padding: 8px 0; color: #64748b;">Start Date & Time</td>
-            <td style="padding: 8px 0; font-weight: 600; color: #2563eb;">${startFormatted}</td>
+            <td style="padding: 8px 0; color: #64748b;">🇧🇩 Bangladesh Time</td>
+            <td style="padding: 8px 0; font-weight: 600; color: #2563eb;">${dualStart ? dualStart.dhakaLine : "TBD"}</td>
           </tr>
           <tr style="border-bottom: 1px solid #f1f5f9;">
-            <td style="padding: 8px 0; color: #64748b;">End Date & Time</td>
-            <td style="padding: 8px 0; font-weight: 600; color: #2563eb;">${endFormatted} (1 Hour Fixed)</td>
+            <td style="padding: 8px 0; color: #64748b;">🇩🇪 German Time</td>
+            <td style="padding: 8px 0; font-weight: 600; color: #2563eb;">${dualStart ? dualStart.berlinLine : "TBD"} (1 Hour Fixed)</td>
           </tr>
           ${data.role === "candidate" && data.expertName ? `
           <tr style="border-bottom: 1px solid #f1f5f9;">

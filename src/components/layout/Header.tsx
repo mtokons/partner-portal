@@ -17,36 +17,36 @@ const getTierBadgeStyles = (tier: string) => {
   switch (tier.toLowerCase()) {
     case "platinum":
       return {
-        bg: "bg-gradient-to-r from-purple-500/10 via-pink-500/10 to-indigo-500/10 hover:from-purple-500/20 hover:to-indigo-500/20",
-        border: "border-purple-500/30",
-        text: "text-purple-400",
+        bg: "bg-muted",
+        border: "border-border",
+        text: "text-foreground",
         emoji: "👑",
-        glow: "shadow-[0_0_15px_-3px_rgba(168,85,247,0.4)]"
+        glow: ""
       };
     case "diamond":
       return {
-        bg: "bg-gradient-to-r from-cyan-500/10 via-blue-500/10 to-indigo-500/10 hover:from-cyan-500/20 hover:to-indigo-500/20",
-        border: "border-cyan-500/30",
-        text: "text-cyan-400",
+        bg: "bg-sky-50",
+        border: "border-sky-200",
+        text: "text-sky-800",
         emoji: "💎",
-        glow: "shadow-[0_0_15px_-3px_rgba(6,182,212,0.4)]"
+        glow: ""
       };
     case "gold":
       return {
-        bg: "bg-gradient-to-r from-amber-500/10 via-yellow-500/10 to-orange-500/10 hover:from-amber-500/20 hover:to-orange-500/20",
-        border: "border-amber-500/30",
-        text: "text-amber-400",
+        bg: "bg-amber-50",
+        border: "border-amber-200",
+        text: "text-amber-800",
         emoji: "✨",
-        glow: "shadow-[0_0_15px_-3px_rgba(245,158,11,0.4)]"
+        glow: ""
       };
     case "silver":
     default:
       return {
-        bg: "bg-gradient-to-r from-slate-400/10 via-slate-300/10 to-slate-500/10 hover:from-slate-400/20 hover:to-slate-500/20",
-        border: "border-slate-400/30",
-        text: "text-slate-300",
+        bg: "bg-muted",
+        border: "border-border",
+        text: "text-muted-foreground",
         emoji: "🛡️",
-        glow: "shadow-[0_0_15px_-3px_rgba(148,163,184,0.4)]"
+        glow: ""
       };
   }
 };
@@ -148,9 +148,6 @@ export default function Header({
 
   return (
     <header className="fixed top-0 left-0 lg:left-64 right-0 z-30 h-14 lg:h-16 header-glass flex items-center justify-between px-3 sm:px-6">
-      {/* German Flag & SCCG 4-Color Accent Ribbon */}
-      <div className="absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r from-[#111827] via-[#0F4C81] via-[#DC2626] to-[#F59E0B]" />
-
       {/* Left: hamburger + breadcrumb */}
       <div className="flex items-center gap-2 sm:gap-4 min-w-0">
         {/* Hamburger (mobile only) */}
@@ -194,11 +191,11 @@ export default function Header({
             onFocus={() => setSearchFocused(true)}
             onBlur={() => setSearchFocused(false)}
             className={cn(
-              "pl-8 pr-3 py-1.5 text-sm rounded-xl border bg-muted/40 outline-none transition-all duration-200",
+              "pl-8 pr-3 py-1.5 text-sm rounded-full border bg-card outline-none transition-all duration-200",
               "placeholder:text-muted-foreground/40 text-foreground",
               searchFocused
-                ? "w-56 lg:w-72 border-primary/40 bg-white ring-2 ring-primary/10 shadow-md"
-                : "w-40 lg:w-52 border-border hover:border-primary/20 hover:bg-muted/60"
+                ? "w-56 lg:w-72 border-primary/40 ring-2 ring-primary/10"
+                : "w-40 lg:w-52 border-border hover:border-primary/40"
             )}
           />
         </div>
@@ -277,14 +274,14 @@ export default function Header({
 
           {/* Alert dropdown */}
           {alertOpen && totalAlerts > 0 && (
-            <div className="absolute right-0 top-11 w-72 rounded-2xl bg-white/90 backdrop-blur-xl border border-border/60 shadow-2xl p-3 z-50 animate-in slide-in-from-top-2 duration-200">
+            <div className="absolute right-0 top-11 w-72 rounded-lg bg-card border border-border p-3 z-50 animate-in slide-in-from-top-2 duration-200">
               <p className="text-xs font-semibold text-foreground px-1 mb-2">Notifications</p>
               <div className="space-y-1.5">
                 {overdueCount > 0 && (
                   <Link
                     href="/financials"
                     onClick={() => setAlertOpen(false)}
-                    className="flex items-center gap-3 px-3 py-2.5 rounded-xl bg-red-50 border border-red-100 hover:bg-red-100 transition-colors"
+                    className="flex items-center gap-3 px-3 py-2.5 rounded-lg bg-red-50 border border-red-100 hover:bg-red-100 transition-colors"
                   >
                     <div className="h-2 w-2 rounded-full bg-red-500 shrink-0" />
                     <p className="text-sm text-red-700 font-medium">
@@ -296,7 +293,7 @@ export default function Header({
                   <Link
                     href="/financials?tab=invoices"
                     onClick={() => setAlertOpen(false)}
-                    className="flex items-center gap-3 px-3 py-2.5 rounded-xl bg-orange-50 border border-orange-100 hover:bg-orange-100 transition-colors"
+                    className="flex items-center gap-3 px-3 py-2.5 rounded-lg bg-orange-50 border border-orange-100 hover:bg-orange-100 transition-colors"
                   >
                     <div className="h-2 w-2 rounded-full bg-orange-500 shrink-0" />
                     <p className="text-sm text-orange-700 font-medium">
@@ -342,7 +339,7 @@ export default function Header({
 
           {/* User dropdown */}
           {userMenuOpen && (
-            <div className="absolute right-0 top-11 w-48 rounded-2xl bg-white/95 backdrop-blur-xl border border-border/60 shadow-2xl p-1.5 z-50 animate-in slide-in-from-top-2 duration-200">
+            <div className="absolute right-0 top-11 w-48 rounded-lg bg-card border border-border p-1.5 z-50 animate-in slide-in-from-top-2 duration-200">
               <Link
                 href="/profile"
                 onClick={() => setUserMenuOpen(false)}

@@ -93,6 +93,7 @@ const allLinks: LinkItem[] = [
   // Human Resources
   { href: "/admin/hr", label: "HR Dashboard", icon: Building2, group: "hr", roles: ["admin", "hr"] },
   { href: "/admin/hr/employees", label: "Employees", icon: Users, group: "hr", roles: ["admin", "hr"] },
+  { href: "/sccg/hr/payroll", label: "Payroll & Salary Slips", icon: Wallet, group: "hr", roles: ["admin"] },
   { href: "/admin/availability", label: "Team Availability", icon: Calendar, group: "hr", roles: ["admin", "hr", "sccg-admin", "sccg-staff", "school-manager"] },
   { href: "/sccg/availability", label: "Team Availability", icon: Calendar, group: "hr", roles: ["admin", "hr", "sccg-admin", "sccg-staff", "school-manager"] },
   { href: "/admin/hr/employees/new", label: "Add Employee", icon: UserPlus, group: "hr", roles: ["admin", "hr"] },
@@ -114,6 +115,7 @@ const allLinks: LinkItem[] = [
   { href: "/sccg/timeline", label: "Client Service Timeline", icon: Activity, group: "operations", roles: ["admin", "expert"] },
   { href: "/sccg/assign-expert", label: "Assign Expert", icon: UserCheck, group: "operations", roles: ["admin"] },
   { href: "/sccg/sessions", label: "Expert Session Overview", icon: Calendar, group: "operations", roles: ["admin", "expert"] },
+  { href: "/sccg/session-tracker", label: "Session Tracker", icon: BarChart3, group: "operations", roles: ["admin", "sccg-admin", "sccg-staff"] },
 
   // CV Module
   { href: "/admin/cv-suite", label: "CV Suite", icon: FileText, group: "cv", roles: ["admin"] },
@@ -133,6 +135,7 @@ const allLinks: LinkItem[] = [
   { href: "/admin/experts", label: "Experts", icon: UserCheck, group: "admin", roles: ["admin"] },
   { href: "/admin/orders", label: "All Orders", icon: ShoppingCart, group: "admin", roles: ["admin"] },
   { href: "/admin/send-email", label: "Send Email", icon: Mail, group: "admin", roles: ["admin"] },
+  { href: "/admin/mailbox", label: "Portal Mailbox", icon: Mail, group: "admin", roles: ["admin"] },
   { href: "/admin/activity-log", label: "Activity Logs", icon: Activity, group: "admin", roles: ["admin"] },
   { href: "/admin/onedrive-to-telegram", label: "OneDrive to Telegram", icon: Send, group: "admin", roles: ["admin"] },
   { href: "/admin/candidates", label: "All Candidates", icon: Users, group: "admin", roles: ["admin"] },

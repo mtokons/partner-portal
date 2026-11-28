@@ -669,6 +669,10 @@ export default function OneDriveToTelegramPage() {
                       {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
+                  <p className="text-[11px] text-amber-400/90 mt-1.5 flex items-center gap-1">
+                    <span>⚠️</span>
+                    <span>Bot API is restricted to files ≤ 50MB by Telegram. For files over 50MB (and up to 2GB like your 1.9GB videos), switch to <strong>Direct MTProto (2GB)</strong> above.</span>
+                  </p>
                 </div>
               )}
 

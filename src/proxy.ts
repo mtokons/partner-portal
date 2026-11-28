@@ -41,7 +41,7 @@ export default auth((req: NextAuthRequest) => {
   }
 
   // --- Public paths: no auth required ---
-  const publicPaths = ["/", "/login", "/customer-login", "/expert-login", "/register", "/forgot-password", "/erp-experience", "/access-denied", "/demo", "/demo/login", "/marketplace"];
+  const publicPaths = ["/", "/login", "/customer-login", "/expert-login", "/register", "/forgot-password", "/erp-experience", "/access-denied", "/demo", "/demo/login", "/marketplace", "/book", "/impressum"];
   const isPublic =
     publicPaths.includes(pathname) ||
     pathname.startsWith("/marketplace/") ||
@@ -50,6 +50,7 @@ export default auth((req: NextAuthRequest) => {
     pathname.startsWith("/api/livez") ||
     pathname.startsWith("/api/currency") ||
     pathname.startsWith("/api/geo") ||
+    pathname.startsWith("/api/book") ||
     pathname.startsWith("/api/payment") ||
     pathname.startsWith("/verify") ||
     pathname.startsWith("/offer-response");

@@ -8,6 +8,8 @@ import {
   deleteExpert as deleteServiceExpert,
   getAllSessions,
   getExpertPayments,
+  updateExpertSessionRateBdt,
+  DEFAULT_SESSION_RATE_BDT,
 } from "@/lib/sharepoint";
 import {
   getExperts as getProjectExperts,
@@ -30,6 +32,7 @@ export interface UnifiedExpertRecord {
   status: string;
   rating: number;
   ratePerSession: number;
+  sessionRateBdt: number;
   totalSessions: number;
   completedSessions: number;
   upcomingSessions: number;
@@ -127,6 +130,7 @@ export async function fetchUnifiedExpertsDataAction(): Promise<{
         status: se.status || "active",
         rating: Number(se.rating) || 5.0,
         ratePerSession: Number(se.ratePerSession) || 50,
+        sessionRateBdt: se.sessionRateBdt || DEFAULT_SESSION_RATE_BDT,
         totalSessions: expertSessions.length || Number(se.totalSessionsCompleted) || 0,
         completedSessions: completed || Number(se.totalSessionsCompleted) || 0,
         upcomingSessions: upcoming,
@@ -152,6 +156,7 @@ export async function fetchUnifiedExpertsDataAction(): Promise<{
         status: pe.status || "available",
         rating: 4.8,
         ratePerSession: 0,
+        sessionRateBdt: 0,
         totalSessions: 0,
         completedSessions: 0,
         upcomingSessions: 0,
@@ -261,6 +266,7 @@ export async function updateExpertAction(
     specialization?: string;
     status?: string;
     ratePerSession?: number;
+    sessionRateBdt?: number;
     bio?: string;
     nationality?: string;
     currentLocation?: string;
@@ -268,6 +274,13 @@ export async function updateExpertAction(
 ): Promise<{ success: boolean; error?: string }> {
   try {
     if (expertType === "service") {
+      if (updates.sessionRateBdt !== undefined) {
+        const rate = Number(updates.sessionRateBdt);
+        if (!Number.isFinite(rate) || rate <= 0 || rate > 1_000_000) {
+          return { success: false, error: "Session honorarium must be a positive BDT amount." };
+        }
+        await updateExpertSessionRateBdt(id, Math.round(rate));
+      }
       await updateServiceExpert(id, {
         name: updates.name,
         email: updates.email,

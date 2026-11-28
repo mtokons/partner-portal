@@ -1,17 +1,64 @@
 "use client";
 
-import { useState } from "react";
-import { Clock, CreditCard, Smartphone, Landmark, Banknote, ChevronRight, Info, CheckCircle2 } from "lucide-react";
-import type { WizardState } from "../WizardShell";
+import { useState, useEffect } from "react";
+import {
+  Copy,
+  Check,
+  CreditCard,
+  Landmark,
+  Smartphone,
+  Banknote,
+  ShieldCheck,
+  Clock,
+  CheckCircle2,
+  Receipt,
+  Sparkles,
+} from "lucide-react";
+import PaymentGateway from "@/app/marketplace/checkout/PaymentGateway";
+import type { FinancialSplitResult } from "@/lib/engine/financial-split";
 import type { PartnerPaymentData } from "@/app/partner/settings/actions";
+import type { WizardState } from "../WizardShell";
+
+export type PaymentPlanType = "full" | "deposit" | "custom";
+
+export type CheckoutPaymentMethod =
+  | "PayPal"
+  | "Bank Transfer"
+  | "bKash"
+  | "Nagad"
+  | "Online Payment"
+  | "Cash"
+  | string;
+
+export interface PartnerPaymentSettings {
+  bkashNumber?: string;
+  bkashAccountType?: "Personal" | "Merchant" | "Agent";
+  nagadNumber?: string;
+  nagadAccountType?: "Personal" | "Merchant" | "Agent";
+  bankAccountHolder?: string;
+  bankName?: string;
+  iban?: string;
+  bic?: string;
+  paymentNotes?: string;
+}
 
 interface Step5PaymentProps {
   depositAmount: number;
-  onNext: (data: Pick<WizardState, "paymentOption" | "paymentMethod" | "paymentReference">) => void;
+  totalServiceFee?: number;
+  financialSplit?: FinancialSplitResult | null;
+  paymentMethod: CheckoutPaymentMethod;
+  paymentReference: string;
+  paymentOption?: "pay-now" | "pay-later";
+  paymentPlan?: PaymentPlanType;
+  paidAmount?: number;
+  paymentNote?: string;
+  onChange: (patch: Partial<WizardState>) => void;
+  onNext: () => void;
   onBack: () => void;
+  partnerPaymentSettings?: PartnerPaymentSettings;
+  partnerPaymentInfo?: PartnerPaymentData;
   secondaryCurrency?: string;
   exchangeRate?: number;
-  partnerPaymentInfo?: PartnerPaymentData;
 }
 
 const CSYM: Record<string, string> = {
@@ -19,206 +66,700 @@ const CSYM: Record<string, string> = {
   AED: "د.إ", SAR: "﷼", MYR: "RM", PKR: "₨", TRY: "₺",
 };
 
-type PayMethod = "bkash" | "nagad" | "cash" | "bank";
-
-const METHODS: { id: PayMethod; label: string; icon: React.ElementType; color: string; bg: string }[] = [
-  { id: "bkash",  label: "bKash",       icon: Smartphone, color: "text-[#D12053]", bg: "bg-[#D12053]/10" },
-  { id: "nagad",  label: "Nagad",       icon: Smartphone, color: "text-[#F7941D]", bg: "bg-[#F7941D]/10" },
-  { id: "cash",   label: "Cash",        icon: Banknote,   color: "text-emerald-600", bg: "bg-emerald-500/10" },
-  { id: "bank",   label: "Bank Transfer", icon: Landmark, color: "text-blue-600",   bg: "bg-blue-500/10" },
+const PAYMENT_METHODS: Array<{
+  value: CheckoutPaymentMethod;
+  label: string;
+  subtitle: string;
+  badge?: string;
+}> = [
+  {
+    value: "PayPal",
+    label: "PayPal (Euro Transfer)",
+    subtitle: "International EUR transfer to SCCG Germany",
+    badge: "EUR",
+  },
+  {
+    value: "Bank Transfer",
+    label: "Bank Transfer",
+    subtitle: "The City Bank Ltd. / SEPA / Local Bank Transfer",
+    badge: "EUR / BDT",
+  },
+  {
+    value: "bKash",
+    label: "bKash Mobile Banking",
+    subtitle: "Instant BDT Send Money / Payment",
+    badge: "BDT",
+  },
+  {
+    value: "Nagad",
+    label: "Nagad Mobile Banking",
+    subtitle: "Instant BDT Send Money / Payment",
+    badge: "BDT",
+  },
+  {
+    value: "Online Payment",
+    label: "Online Checkout Gateway",
+    subtitle: "Interactive gateway for bKash, Nagad & City Bank",
+    badge: "Instant",
+  },
+  {
+    value: "Cash",
+    label: "Cash / Office Receipt",
+    subtitle: "Direct cash collection at office counter",
+    badge: "Cash",
+  },
 ];
 
 export function Step5Payment({
   depositAmount,
+  totalServiceFee,
+  financialSplit,
+  paymentMethod,
+  paymentReference,
+  paymentOption = "pay-now",
+  paymentPlan = "deposit",
+  paidAmount,
+  paymentNote = "",
+  onChange,
   onNext,
   onBack,
-  secondaryCurrency = "EUR",
-  exchangeRate = 1,
+  partnerPaymentSettings,
   partnerPaymentInfo,
+  secondaryCurrency = "BDT",
+  exchangeRate = 140.2,
 }: Step5PaymentProps) {
-  const [mode, setMode] = useState<"pay-later" | "select-method">("pay-later");
-  const [selectedMethod, setSelectedMethod] = useState<PayMethod | null>(null);
-  const [reference, setReference] = useState("");
+  const effectiveSettings = partnerPaymentSettings ?? (partnerPaymentInfo
+    ? {
+        bkashNumber: partnerPaymentInfo.bkashNumber,
+        bkashAccountType: "Personal" as const,
+        nagadNumber: partnerPaymentInfo.nagadNumber,
+        nagadAccountType: "Personal" as const,
+        bankAccountHolder: partnerPaymentInfo.accountHolderName,
+        bankName: partnerPaymentInfo.bankName,
+        iban: partnerPaymentInfo.iban || partnerPaymentInfo.accountNumber,
+        bic: partnerPaymentInfo.bic,
+        paymentNotes: partnerPaymentInfo.paymentNote,
+      }
+    : undefined);
 
-  const showSec = secondaryCurrency !== "EUR" && exchangeRate > 1;
-  const secSym = CSYM[secondaryCurrency] || secondaryCurrency;
-  const secAmount = Math.round(depositAmount * exchangeRate);
+  const netTotal = totalServiceFee ?? financialSplit?.totalServiceFee ?? depositAmount;
+  const subtotal = financialSplit?.subtotal ?? netTotal;
+  const discountAmount = financialSplit?.discountAmount ?? 0;
+  const reqDeposit = Math.min(netTotal, depositAmount || netTotal);
 
-  /** Build the details block for the selected method */
-  function renderDetails(method: PayMethod) {
-    const rows: { label: string; value: string }[] = [];
+  const [customAmountStr, setCustomAmountStr] = useState<string>(
+    paidAmount !== undefined ? String(paidAmount) : String(reqDeposit)
+  );
+  const [showGatewayModal, setShowGatewayModal] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-    if (method === "bkash") {
-      if (partnerPaymentInfo?.bkashNumber) rows.push({ label: "bKash Number", value: partnerPaymentInfo.bkashNumber });
-      if (partnerPaymentInfo?.accountHolderName) rows.push({ label: "Account Name", value: partnerPaymentInfo.accountHolderName });
-      if (rows.length === 0) rows.push({ label: "Note", value: "Your partner's bKash number will be shared separately." });
-    } else if (method === "nagad") {
-      if (partnerPaymentInfo?.nagadNumber) rows.push({ label: "Nagad Number", value: partnerPaymentInfo.nagadNumber });
-      if (partnerPaymentInfo?.accountHolderName) rows.push({ label: "Account Name", value: partnerPaymentInfo.accountHolderName });
-      if (rows.length === 0) rows.push({ label: "Note", value: "Your partner's Nagad number will be shared separately." });
-    } else if (method === "cash") {
-      rows.push({ label: "Method", value: "Cash payment directly to the partner" });
-      if (partnerPaymentInfo?.accountHolderName) rows.push({ label: "Recipient", value: partnerPaymentInfo.accountHolderName });
-      if (partnerPaymentInfo?.paymentNote) rows.push({ label: "Instructions", value: partnerPaymentInfo.paymentNote });
-    } else if (method === "bank") {
-      if (partnerPaymentInfo?.bankName) rows.push({ label: "Bank Name", value: partnerPaymentInfo.bankName });
-      if (partnerPaymentInfo?.accountHolderName) rows.push({ label: "Account Name", value: partnerPaymentInfo.accountHolderName });
-      if (partnerPaymentInfo?.accountNumber) rows.push({ label: "Account No.", value: partnerPaymentInfo.accountNumber });
-      if (partnerPaymentInfo?.iban) rows.push({ label: "IBAN", value: partnerPaymentInfo.iban });
-      if (partnerPaymentInfo?.bic) rows.push({ label: "BIC / SWIFT", value: partnerPaymentInfo.bic });
-      if (partnerPaymentInfo?.paymentNote) rows.push({ label: "Instructions", value: partnerPaymentInfo.paymentNote });
-      if (rows.length === 0) rows.push({ label: "Note", value: "Your partner's bank details will be shared separately." });
+  const effectiveRate = exchangeRate && exchangeRate > 1 ? exchangeRate : 140.2;
+  const showSec = (secondaryCurrency && secondaryCurrency !== "EUR") || effectiveRate > 1;
+  const secCode = secondaryCurrency && secondaryCurrency !== "EUR" ? secondaryCurrency : "BDT";
+  const secSym = CSYM[secCode] || "৳";
+  const fmtSec = (eur: number) => `${secSym}${Math.round(eur * effectiveRate).toLocaleString()}`;
+
+  // Compute active payable amount based on paymentOption and paymentPlan
+  const activePayableEur = (() => {
+    if (paymentOption === "pay-later") return 0;
+    if (paymentPlan === "full") return netTotal;
+    if (paymentPlan === "deposit") return reqDeposit;
+    const parsed = parseFloat(customAmountStr.replace(",", "."));
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.min(netTotal, Math.round(parsed * 100) / 100) : reqDeposit;
+  })();
+
+  useEffect(() => {
+    if (paymentOption === "pay-later") {
+      if (paidAmount !== 0) onChange({ paidAmount: 0 });
+    } else if (paidAmount !== activePayableEur) {
+      onChange({ paidAmount: activePayableEur });
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paymentOption, paymentPlan, activePayableEur]);
 
-    return (
-      <div className="rounded-xl border bg-muted/40 p-4 space-y-2">
-        <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide mb-3">Payment Details</p>
-        {rows.map((r) => (
-          <div key={r.label} className="flex justify-between gap-4 text-sm">
-            <span className="text-muted-foreground shrink-0">{r.label}</span>
-            <span className="font-medium text-right break-all">{r.value}</span>
-          </div>
-        ))}
-        <div className="flex justify-between gap-4 text-sm pt-2 border-t mt-2">
-          <span className="text-muted-foreground shrink-0">Amount Due</span>
-          <span className="font-bold text-foreground">
-            €{depositAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })}
-            {showSec && <span className="text-muted-foreground font-normal ml-1">(≈ {secSym}{secAmount.toLocaleString()})</span>}
-          </span>
-        </div>
-      </div>
-    );
+  function copyText(key: string, text: string) {
+    navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1800);
   }
 
-  function handleContinue() {
-    if (mode === "pay-later") {
-      onNext({ paymentOption: "pay-later", paymentMethod: undefined, paymentReference: undefined });
-    } else {
-      onNext({
-        paymentOption: "pay-now",
-        paymentMethod: selectedMethod ?? undefined,
-        paymentReference: reference.trim() || undefined,
-      });
-    }
-  }
-
-  const canContinue = mode === "pay-later" || (mode === "select-method" && selectedMethod !== null);
+  const remainingDueEur = Math.max(0, Math.round((netTotal - activePayableEur) * 100) / 100);
 
   return (
-    <div className="space-y-5">
-      {/* Header */}
+    <div className="space-y-6">
       <div>
-        <h2 className="text-lg font-semibold">Payment</h2>
+        <h2 className="text-lg font-semibold">Payment Checkout</h2>
         <p className="text-sm text-muted-foreground mt-1">
-          Deposit required:{" "}
-          <strong>€{depositAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })}</strong>
-          {showSec && <span className="text-muted-foreground"> (≈ {secSym}{secAmount.toLocaleString()})</span>}
+          Complete the payment checkout now or reserve the service order for later payment.
         </p>
       </div>
 
-      {/* Primary mode selection */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <button
-          onClick={() => { setMode("pay-later"); setSelectedMethod(null); setReference(""); }}
-          className={`flex items-start gap-3 p-4 rounded-xl border-2 text-left transition-colors ${
-            mode === "pay-later" ? "border-primary bg-primary/5" : "hover:border-muted-foreground/40"
-          }`}
-        >
-          <Clock className={`w-5 h-5 mt-0.5 ${mode === "pay-later" ? "text-primary" : "text-muted-foreground"}`} />
-          <div>
-            <p className="font-semibold text-sm">Pay Later</p>
-            <p className="text-xs text-muted-foreground mt-0.5">Register now, collect payment separately</p>
+      {/* Checkout Financial Breakdown Banner */}
+      <div className="p-4 rounded-2xl border bg-muted/20 space-y-2.5">
+        <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <span>Gross Service Value (Subtotal)</span>
+          <span>€{subtotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
+        </div>
+        {discountAmount > 0 && (
+          <div className="flex items-center justify-between text-xs font-medium text-emerald-600 dark:text-emerald-400">
+            <span>
+              Discount Applied{" "}
+              {financialSplit?.discountType === "percent" && financialSplit?.discountValue
+                ? `(${financialSplit.discountValue}%)`
+                : "(Direct Deduction)"}
+            </span>
+            <span>−€{discountAmount.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
           </div>
-          {mode === "pay-later" && <CheckCircle2 className="w-4 h-4 text-primary ml-auto mt-0.5 shrink-0" />}
-        </button>
-
-        <button
-          onClick={() => setMode("select-method")}
-          className={`flex items-start gap-3 p-4 rounded-xl border-2 text-left transition-colors ${
-            mode === "select-method" ? "border-primary bg-primary/5" : "hover:border-muted-foreground/40"
-          }`}
-        >
-          <CreditCard className={`w-5 h-5 mt-0.5 ${mode === "select-method" ? "text-primary" : "text-muted-foreground"}`} />
-          <div>
-            <p className="font-semibold text-sm">Select Payment Method</p>
-            <p className="text-xs text-muted-foreground mt-0.5">bKash, Nagad, Cash or Bank Transfer</p>
+        )}
+        <div className="flex items-center justify-between pt-2 border-t text-sm font-semibold">
+          <span>Net Total Service Fee</span>
+          <div className="text-right">
+            <span className="text-base font-bold text-foreground">
+              €{netTotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+            </span>
+            {showSec && (
+              <span className="block text-xs font-normal text-muted-foreground">
+                ≈ {fmtSec(netTotal)} {secCode}
+              </span>
+            )}
           </div>
-          {mode === "select-method" && <CheckCircle2 className="w-4 h-4 text-primary ml-auto mt-0.5 shrink-0" />}
-        </button>
+        </div>
       </div>
 
-      {/* Pay Later info */}
-      {mode === "pay-later" && (
-        <div className="flex items-start gap-2 p-3 rounded-xl bg-blue-50 dark:bg-blue-900/20 text-sm text-blue-700 dark:text-blue-400">
-          <Info className="w-4 h-4 mt-0.5 shrink-0" />
-          <span>Candidate will be registered. You can record payment later from the candidate profile.</span>
-        </div>
-      )}
+      {/* Step 1: Payment Timing — Pay Now vs Pay Later */}
+      <div className="space-y-2">
+        <label className="block text-sm font-medium">1. Checkout Timing</label>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() =>
+              onChange({
+                paymentOption: "pay-now",
+                paymentPlan: paymentPlan || "deposit",
+              })
+            }
+            className={`p-4 rounded-xl border text-left transition-all ${
+              paymentOption === "pay-now"
+                ? "border-primary bg-primary/5 ring-2 ring-primary/20"
+                : "hover:border-primary/40"
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <CheckCircle2
+                className={`w-4 h-4 ${
+                  paymentOption === "pay-now" ? "text-primary" : "text-muted-foreground"
+                }`}
+              />
+              <span className="text-sm font-semibold">Pay Now (Checkout)</span>
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">
+              Record full payment, required deposit, or custom installment right now.
+            </p>
+          </button>
 
-      {/* Method selection */}
-      {mode === "select-method" && (
-        <div className="space-y-4">
-          <p className="text-sm font-medium text-foreground">Choose payment channel:</p>
-          <div className="grid grid-cols-2 gap-2">
-            {METHODS.map((m) => {
-              const Icon = m.icon;
-              const active = selectedMethod === m.id;
-              return (
-                <button
-                  key={m.id}
-                  onClick={() => setSelectedMethod(m.id)}
-                  className={`flex items-center gap-2.5 p-3 rounded-xl border-2 text-left transition-all ${
-                    active ? "border-primary bg-primary/5 scale-[1.02]" : "hover:border-muted-foreground/30"
-                  }`}
-                >
-                  <div className={`p-1.5 rounded-lg ${m.bg}`}>
-                    <Icon className={`w-4 h-4 ${m.color}`} />
+          <button
+            type="button"
+            onClick={() =>
+              onChange({
+                paymentOption: "pay-later",
+                paymentReference: "PAY-LATER",
+                paidAmount: 0,
+              })
+            }
+            className={`p-4 rounded-xl border text-left transition-all ${
+              paymentOption === "pay-later"
+                ? "border-amber-500 bg-amber-50/50 dark:bg-amber-950/20 ring-2 ring-amber-500/20"
+                : "hover:border-amber-400/40"
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <Clock
+                className={`w-4 h-4 ${
+                  paymentOption === "pay-later" ? "text-amber-600" : "text-muted-foreground"
+                }`}
+              />
+              <span className="text-sm font-semibold">Pay Later (Invoice / Due)</span>
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">
+              Register the service order with pending payment status and collect payment later.
+            </p>
+          </button>
+        </div>
+      </div>
+
+      {paymentOption === "pay-now" ? (
+        <>
+          {/* Step 2: Payment Plan (Full / Required Deposit / Custom Amount) */}
+          <div className="space-y-3">
+            <label className="block text-sm font-medium">2. Select Checkout Amount</label>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <button
+                type="button"
+                onClick={() => onChange({ paymentPlan: "full", paidAmount: netTotal })}
+                className={`p-3.5 rounded-xl border text-left transition-all ${
+                  paymentPlan === "full"
+                    ? "border-primary bg-primary/5 ring-2 ring-primary/20"
+                    : "hover:border-primary/40"
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-primary">
+                    Full Payment (100%)
+                  </span>
+                </div>
+                <p className="text-lg font-bold mt-1">
+                  €{netTotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                </p>
+                {showSec && (
+                  <p className="text-xs text-muted-foreground">≈ {fmtSec(netTotal)}</p>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onChange({ paymentPlan: "deposit", paidAmount: reqDeposit })}
+                className={`p-3.5 rounded-xl border text-left transition-all ${
+                  paymentPlan === "deposit"
+                    ? "border-primary bg-primary/5 ring-2 ring-primary/20"
+                    : "hover:border-primary/40"
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                    Initial Deposit
+                  </span>
+                </div>
+                <p className="text-lg font-bold mt-1">
+                  €{reqDeposit.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                </p>
+                {showSec && (
+                  <p className="text-xs text-muted-foreground">≈ {fmtSec(reqDeposit)}</p>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onChange({ paymentPlan: "custom" })}
+                className={`p-3.5 rounded-xl border text-left transition-all ${
+                  paymentPlan === "custom"
+                    ? "border-primary bg-primary/5 ring-2 ring-primary/20"
+                    : "hover:border-primary/40"
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                    Custom / Partial
+                  </span>
+                </div>
+                <p className="text-sm font-semibold mt-1 text-foreground">Enter Custom €</p>
+                <p className="text-xs text-muted-foreground mt-0.5">Flexible installment</p>
+              </button>
+            </div>
+
+            {paymentPlan === "custom" && (
+              <div className="p-3.5 rounded-xl border bg-background flex flex-col sm:flex-row sm:items-center gap-3">
+                <div className="flex-1">
+                  <label className="block text-xs font-medium text-muted-foreground mb-1">
+                    Custom Amount Paying Now (EUR)
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-semibold text-muted-foreground">
+                      €
+                    </span>
+                    <input
+                      type="number"
+                      min="0"
+                      max={netTotal}
+                      step="0.01"
+                      value={customAmountStr}
+                      onChange={(e) => {
+                        setCustomAmountStr(e.target.value);
+                        const val = parseFloat(e.target.value.replace(",", "."));
+                        onChange({
+                          paidAmount: Number.isFinite(val) ? Math.min(netTotal, Math.max(0, val)) : 0,
+                        });
+                      }}
+                      className="w-full pl-8 pr-4 py-2 rounded-xl border bg-background text-sm font-bold focus:outline-none focus:ring-2 focus:ring-primary/20"
+                    />
                   </div>
-                  <span className={`text-sm font-medium ${active ? "text-primary" : "text-foreground"}`}>{m.label}</span>
-                  {active && <ChevronRight className="w-3.5 h-3.5 text-primary ml-auto" />}
-                </button>
-              );
-            })}
+                </div>
+                {showSec && (
+                  <div className="sm:text-right">
+                    <p className="text-xs text-muted-foreground">Converted Equivalent</p>
+                    <p className="text-base font-bold text-primary">
+                      {fmtSec(activePayableEur)} {secCode}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Payable Now & Remaining Balance Summary Bar */}
+            <div className="p-4 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <p className="text-xs font-medium text-blue-600 dark:text-blue-400">
+                  Amount Due at Checkout Now
+                </p>
+                <p className="text-2xl font-bold text-blue-700 dark:text-blue-300 mt-0.5">
+                  €{activePayableEur.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                  {showSec && (
+                    <span className="text-sm font-medium text-blue-500 ml-2">
+                      (≈ {fmtSec(activePayableEur)} {secCode})
+                    </span>
+                  )}
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="text-xs text-blue-600/80 dark:text-blue-400/80">Remaining Balance After Checkout</p>
+                <p className="text-sm font-bold text-blue-800 dark:text-blue-200">
+                  €{remainingDueEur.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                  {showSec && ` (≈ ${fmtSec(remainingDueEur)})`}
+                </p>
+              </div>
+            </div>
           </div>
 
-          {/* Payment details for selected method */}
-          {selectedMethod && renderDetails(selectedMethod)}
+          {/* Step 3: Payment Method Selection */}
+          <div className="space-y-3">
+            <label className="block text-sm font-medium">
+              3. Payment Channel <span className="text-red-500">*</span>
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {PAYMENT_METHODS.map((pm) => {
+                const isSelected = paymentMethod === pm.value;
+                return (
+                  <button
+                    key={pm.value}
+                    type="button"
+                    onClick={() => {
+                      const nextRef = paymentReference === "PAY-LATER" ? "" : paymentReference;
+                      onChange({ paymentMethod: pm.value, paymentReference: nextRef });
+                    }}
+                    className={`p-3.5 rounded-xl border text-left transition-all flex flex-col justify-between ${
+                      isSelected
+                        ? "border-primary bg-primary/5 ring-2 ring-primary/20 shadow-xs"
+                        : "hover:border-primary/40 bg-background"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold">{pm.label}</span>
+                      {pm.badge && (
+                        <span
+                          className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                            isSelected
+                              ? "bg-primary text-primary-foreground"
+                              : "bg-muted text-muted-foreground"
+                          }`}
+                        >
+                          {pm.badge}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-muted-foreground mt-1">{pm.subtitle}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-          {/* Optional payment reference */}
-          {selectedMethod && (
+          {/* Step 4: Channel-Specific Checkout Details */}
+          {paymentMethod === "PayPal" && (
+            <div className="p-4 rounded-xl border bg-blue-50/40 dark:bg-blue-950/20 space-y-2.5 text-sm">
+              <div className="flex items-center justify-between">
+                <p className="font-semibold text-foreground flex items-center gap-2">
+                  <CreditCard className="w-4 h-4 text-blue-600" />
+                  PayPal Euro Checkout Details
+                </p>
+                <button
+                  type="button"
+                  onClick={() => copyText("paypal", "mhasnainn@hotmail.com")}
+                  className="text-xs px-2.5 py-1 rounded-lg border bg-background hover:bg-muted flex items-center gap-1 font-medium"
+                >
+                  {copiedKey === "paypal" ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedKey === "paypal" ? "Copied" : "Copy Email"}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div className="p-2.5 rounded-lg bg-background border">
+                  <span className="text-muted-foreground block">PayPal Account Email</span>
+                  <span className="font-mono font-bold text-sm">mhasnainn@hotmail.com</span>
+                </div>
+                <div className="p-2.5 rounded-lg bg-background border">
+                  <span className="text-muted-foreground block">Recipient & Currency</span>
+                  <span className="font-semibold">Md Hasnain (SCCG Germany) · EUR (€)</span>
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Send <strong>€{activePayableEur.toLocaleString("en-US", { minimumFractionDigits: 2 })} EUR</strong> via PayPal and paste the PayPal Transaction ID below.
+              </p>
+            </div>
+          )}
+
+          {paymentMethod === "Bank Transfer" && (
+            <div className="p-4 rounded-xl border bg-muted/30 space-y-3 text-sm">
+              <div className="flex items-center justify-between">
+                <p className="font-semibold text-foreground flex items-center gap-2">
+                  <Landmark className="w-4 h-4 text-primary" />
+                  Bank Transfer Account Details
+                </p>
+                <button
+                  type="button"
+                  onClick={() => copyText("bank", "2303620513001")}
+                  className="text-xs px-2.5 py-1 rounded-lg border bg-background hover:bg-muted flex items-center gap-1 font-medium"
+                >
+                  {copiedKey === "bank" ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedKey === "bank" ? "Copied A/C" : "Copy A/C No"}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div className="p-2.5 rounded-lg bg-background border space-y-1">
+                  <p className="font-semibold text-primary">SCCG Official Bank (Bangladesh)</p>
+                  <p><span className="text-muted-foreground">Bank:</span> <strong>The City Bank Ltd.</strong></p>
+                  <p><span className="text-muted-foreground">Account Name:</span> <strong>Md Hasnain</strong></p>
+                  <p><span className="text-muted-foreground">Account No:</span> <strong className="font-mono">2303620513001</strong></p>
+                  <p><span className="text-muted-foreground">Routing No:</span> <strong className="font-mono">225130834</strong></p>
+                </div>
+                {effectiveSettings?.bankName || effectiveSettings?.iban ? (
+                  <div className="p-2.5 rounded-lg bg-background border space-y-1">
+                    <p className="font-semibold text-foreground">Partner Bank Account</p>
+                    {effectiveSettings.bankAccountHolder && (
+                      <p><span className="text-muted-foreground">Account Holder:</span> {effectiveSettings.bankAccountHolder}</p>
+                    )}
+                    {effectiveSettings.bankName && (
+                      <p><span className="text-muted-foreground">Bank:</span> {effectiveSettings.bankName}</p>
+                    )}
+                    {effectiveSettings.iban && (
+                      <p><span className="text-muted-foreground">IBAN / A/C:</span> <span className="font-mono">{effectiveSettings.iban}</span></p>
+                    )}
+                    {effectiveSettings.bic && (
+                      <p><span className="text-muted-foreground">BIC / Routing:</span> <span className="font-mono">{effectiveSettings.bic}</span></p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-2.5 rounded-lg bg-background border flex flex-col justify-center">
+                    <span className="text-muted-foreground">Payable Equivalent (BDT)</span>
+                    <span className="text-base font-bold text-primary mt-0.5">
+                      {fmtSec(activePayableEur)} {secCode}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">
+                      (€{activePayableEur.toLocaleString("en-US", { minimumFractionDigits: 2 })} EUR @ 1€ = {effectiveRate.toFixed(2)})
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {paymentMethod === "bKash" && (
+            <div className="p-4 rounded-xl border bg-pink-50/40 dark:bg-pink-950/20 space-y-2.5 text-sm">
+              <div className="flex items-center justify-between">
+                <p className="font-semibold text-foreground flex items-center gap-2">
+                  <Smartphone className="w-4 h-4 text-[#D12053]" />
+                  bKash Checkout Details
+                </p>
+                <button
+                  type="button"
+                  onClick={() => copyText("bkash", effectiveSettings?.bkashNumber || "01835898287")}
+                  className="text-xs px-2.5 py-1 rounded-lg border bg-background hover:bg-muted flex items-center gap-1 font-medium"
+                >
+                  {copiedKey === "bkash" ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedKey === "bkash" ? "Copied" : "Copy Number"}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div className="p-2.5 rounded-lg bg-background border">
+                  <span className="text-muted-foreground block">SCCG bKash Number (Personal)</span>
+                  <span className="font-mono font-bold text-sm">01835898287</span>
+                  <span className="block text-[11px] text-muted-foreground">Rabiul H Chawdhury</span>
+                </div>
+                {effectiveSettings?.bkashNumber ? (
+                  <div className="p-2.5 rounded-lg bg-background border">
+                    <span className="text-muted-foreground block">Partner bKash ({effectiveSettings.bkashAccountType || "Personal"})</span>
+                    <span className="font-mono font-bold text-sm">{effectiveSettings.bkashNumber}</span>
+                  </div>
+                ) : (
+                  <div className="p-2.5 rounded-lg bg-background border">
+                    <span className="text-muted-foreground block">Amount in BDT</span>
+                    <span className="font-bold text-sm text-[#D12053]">{fmtSec(activePayableEur)} BDT</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {paymentMethod === "Nagad" && (
+            <div className="p-4 rounded-xl border bg-orange-50/40 dark:bg-orange-950/20 space-y-2.5 text-sm">
+              <div className="flex items-center justify-between">
+                <p className="font-semibold text-foreground flex items-center gap-2">
+                  <Smartphone className="w-4 h-4 text-[#F7941D]" />
+                  Nagad Checkout Details
+                </p>
+                <button
+                  type="button"
+                  onClick={() => copyText("nagad", effectiveSettings?.nagadNumber || "01835898287")}
+                  className="text-xs px-2.5 py-1 rounded-lg border bg-background hover:bg-muted flex items-center gap-1 font-medium"
+                >
+                  {copiedKey === "nagad" ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedKey === "nagad" ? "Copied" : "Copy Number"}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div className="p-2.5 rounded-lg bg-background border">
+                  <span className="text-muted-foreground block">SCCG Nagad Number (Personal)</span>
+                  <span className="font-mono font-bold text-sm">01835898287</span>
+                  <span className="block text-[11px] text-muted-foreground">Rabiul H Chawdhury</span>
+                </div>
+                {effectiveSettings?.nagadNumber ? (
+                  <div className="p-2.5 rounded-lg bg-background border">
+                    <span className="text-muted-foreground block">Partner Nagad ({effectiveSettings.nagadAccountType || "Personal"})</span>
+                    <span className="font-mono font-bold text-sm">{effectiveSettings.nagadNumber}</span>
+                  </div>
+                ) : (
+                  <div className="p-2.5 rounded-lg bg-background border">
+                    <span className="text-muted-foreground block">Amount in BDT</span>
+                    <span className="font-bold text-sm text-[#F7941D]">{fmtSec(activePayableEur)} BDT</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {paymentMethod === "Online Payment" && (
+            <div className="p-4 rounded-xl border bg-primary/5 space-y-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-semibold flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-primary" />
+                    SCCG Interactive Payment Gateway
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Launch the checkout terminal for instant bKash, Nagad, or City Bank verification.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowGatewayModal(true)}
+                  className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 flex items-center gap-1.5 shadow-xs"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Launch Checkout Gateway
+                </button>
+              </div>
+            </div>
+          )}
+
+          {paymentMethod === "Cash" && (
+            <div className="p-4 rounded-xl border bg-emerald-50/40 dark:bg-emerald-950/20 space-y-2 text-sm">
+              <div className="flex items-center justify-between">
+                <p className="font-semibold flex items-center gap-2">
+                  <Banknote className="w-4 h-4 text-emerald-600" />
+                  Direct Cash Payment Receipt
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChange({
+                      paymentReference: `CASH-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${Math.floor(1000 + Math.random() * 9000)}`,
+                    })
+                  }
+                  className="text-xs px-2.5 py-1 rounded-lg border bg-background hover:bg-muted flex items-center gap-1 font-medium"
+                >
+                  <Receipt className="w-3.5 h-3.5" /> Generate Cash Receipt #
+                </button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Collect <strong>€{activePayableEur.toLocaleString("en-US", { minimumFractionDigits: 2 })}</strong>
+                {showSec ? ` (≈ ${fmtSec(activePayableEur)} ${secCode})` : ""} in cash and enter the receipt number below.
+              </p>
+            </div>
+          )}
+
+          {/* Step 5: Transaction Reference & Note */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="text-sm font-medium text-foreground block mb-1.5">
-                Payment Reference <span className="text-muted-foreground font-normal">(optional)</span>
+              <label className="block text-sm font-medium mb-1">
+                Transaction Reference / TrxID / Receipt # <span className="text-red-500">*</span>
               </label>
               <input
                 type="text"
-                value={reference}
-                onChange={(e) => setReference(e.target.value)}
-                placeholder="e.g. transaction ID, slip number..."
-                className="w-full rounded-xl border bg-background px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all"
+                value={paymentReference === "PAY-LATER" ? "" : paymentReference}
+                onChange={(e) => onChange({ paymentReference: e.target.value })}
+                placeholder={
+                  paymentMethod === "bKash" || paymentMethod === "Nagad"
+                    ? "Enter bKash / Nagad TrxID"
+                    : paymentMethod === "PayPal"
+                    ? "Enter PayPal Transaction ID"
+                    : "Enter Bank Reference or Receipt #"
+                }
+                className="w-full px-3.5 py-2 rounded-xl border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/20"
               />
-              <p className="text-xs text-muted-foreground mt-1">Enter the transaction ID or reference from your payment receipt.</p>
             </div>
-          )}
+            <div>
+              <label className="block text-sm font-medium mb-1">
+                Payment Note / Remarks <span className="text-xs text-muted-foreground">(Optional)</span>
+              </label>
+              <input
+                type="text"
+                value={paymentNote}
+                onChange={(e) => onChange({ paymentNote: e.target.value })}
+                placeholder="e.g. Paid 1st installment via bKash..."
+                className="w-full px-3.5 py-2 rounded-xl border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/20"
+              />
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-1">
+          <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">
+            Pay Later — Invoice / Pending Balance
+          </p>
+          <p className="text-xs text-amber-700 dark:text-amber-400">
+            The service order will be created with a net total of{" "}
+            <strong>€{netTotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}</strong> (Required initial deposit:{" "}
+            <strong>€{reqDeposit.toLocaleString("en-US", { minimumFractionDigits: 2 })}</strong>). Payment can be collected and verified later from the Candidate Profile or Invoice Portal.
+          </p>
         </div>
       )}
 
       {/* Navigation */}
-      <div className="flex items-center justify-between pt-1">
+      <div className="flex justify-between pt-2">
         <button
+          type="button"
           onClick={onBack}
           className="px-4 py-2 rounded-xl border text-sm font-medium hover:bg-muted transition-colors"
         >
           ← Back
         </button>
         <button
-          onClick={handleContinue}
-          disabled={!canContinue}
-          className="px-6 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          type="button"
+          onClick={onNext}
+          disabled={
+            paymentOption === "pay-now" &&
+            (!paymentReference.trim() || paymentReference === "PAY-LATER" || activePayableEur <= 0)
+          }
+          className="px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold hover:bg-primary/90 disabled:opacity-50 transition-colors"
         >
-          Next →
+          Review & Submit →
         </button>
       </div>
+
+      {/* Interactive Payment Gateway Modal */}
+      {showGatewayModal && (
+        <PaymentGateway
+          amount={activePayableEur}
+          currency="EUR"
+          amountBdt={Math.round(activePayableEur * effectiveRate)}
+          liveRate={effectiveRate}
+          onSuccess={(ref) => {
+            onChange({
+              paymentReference: ref,
+              paidAmount: activePayableEur,
+            });
+            setShowGatewayModal(false);
+          }}
+          onClose={() => setShowGatewayModal(false)}
+        />
+      )}
     </div>
   );
 }

@@ -38,9 +38,17 @@ export interface FinancialSplitInput {
   partnerMarginPercentage: PartnerMargin;
   /** Fraction of totalServiceFee required as initial deposit. Defaults to 0.30 (30%). Used only when no per-product initialPaymentAmount is set. */
   depositPercentage?: number;
+  /** Optional discount type: "percent" (%) or "fixed" (direct EUR amount) */
+  discountType?: "percent" | "fixed";
+  /** Optional discount value (percentage 0-100 or fixed EUR amount) */
+  discountValue?: number;
 }
 
 export interface FinancialSplitResult {
+  subtotal: number;
+  discountType?: "percent" | "fixed";
+  discountValue?: number;
+  discountAmount: number;
   totalServiceFee: number;
   sccgShare: number;
   partnerShare: number;
@@ -73,18 +81,42 @@ export function calculateFinancialSplit(
     };
   });
 
-  const totalServiceFee = round2(
+  const subtotal = round2(
     lineItems.reduce((sum, l) => sum + l.lineTotal, 0)
   );
+
+  // Calculate discount amount (either percentage or direct fixed amount)
+  let discountAmount = 0;
+  const rawDiscountVal = Number(input.discountValue) || 0;
+  if (rawDiscountVal > 0 && subtotal > 0) {
+    if (input.discountType === "percent") {
+      const pct = Math.min(100, Math.max(0, rawDiscountVal));
+      discountAmount = round2(subtotal * (pct / 100));
+    } else {
+      discountAmount = round2(Math.min(subtotal, Math.max(0, rawDiscountVal)));
+    }
+  }
+
+  const totalServiceFee = round2(Math.max(0, subtotal - discountAmount));
   const partnerShare = round2(
     totalServiceFee * (input.partnerMarginPercentage / 100)
   );
   const sccgShare = round2(totalServiceFee - partnerShare);
-  const depositAmount = round2(
+
+  const rawDepositTotal = round2(
     lineItems.reduce((sum, l) => sum + l.depositAmount, 0)
+  );
+  // Scale deposit proportionally if discount is applied, capped at totalServiceFee
+  const discountRatio = subtotal > 0 ? totalServiceFee / subtotal : 1;
+  const depositAmount = round2(
+    Math.min(totalServiceFee, rawDepositTotal * discountRatio)
   );
 
   return {
+    subtotal,
+    discountType: input.discountType,
+    discountValue: rawDiscountVal > 0 ? rawDiscountVal : undefined,
+    discountAmount,
     totalServiceFee,
     sccgShare,
     partnerShare,
@@ -104,5 +136,7 @@ export function recalculateSplit(
     services: newServices,
     partnerMarginPercentage: currentSplit.marginPercentage,
     depositPercentage,
+    discountType: currentSplit.discountType,
+    discountValue: currentSplit.discountValue,
   });
 }

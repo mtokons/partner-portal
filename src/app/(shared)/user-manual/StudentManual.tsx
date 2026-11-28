@@ -31,20 +31,11 @@ export default function StudentManual({ userName }: { userName: string }) {
         <FeatureRow label="Dashboard" href="/student/dashboard" desc="Student home screen." />
       </ManualSection>
 
-      <ManualSection step={2} title="My Courses" icon={<GraduationCap className="h-4 w-4 text-blue-400" />}>
-        <ManualStep number={1} text="Open My Courses to see all enrolled programmes." />
-        <ManualStep number={2} text="Click a course to access materials and schedule." />
-        <FeatureRow label="My Courses" href="/student/courses" desc="Enrolled course catalogue." />
-      </ManualSection>
-
-      <ManualSection step={3} title="Progress" icon={<TrendingUp className="h-4 w-4 text-blue-400" />}>
-        <ManualStep number={1} text="Open Progress to see completed and outstanding milestones." />
-        <FeatureRow label="Progress" href="/student/progress" desc="Course and milestone progress tracker." />
-      </ManualSection>
-
-      <ManualSection step={4} title="Documents" icon={<FileText className="h-4 w-4 text-blue-400" />}>
-        <ManualStep number={1} text="Open Documents to download certificates, letters, and other files." />
-        <FeatureRow label="Documents" href="/student/documents" desc="Certificates and uploaded documents." />
+      <ManualSection step={2} title="My Courses & Model Tests" icon={<GraduationCap className="h-4 w-4 text-blue-400" />}>
+        <ManualStep number={1} text="Open Model Tests to practice telc exam simulations." />
+        <ManualStep number={2} text="Browse the Marketplace for additional language courses and packages." />
+        <FeatureRow label="Model Tests" href="/student/model-tests" desc="Interactive language model tests." />
+        <FeatureRow label="Marketplace" href="/partner/marketplace" desc="Explore courses and service packages." />
       </ManualSection>
     </div>
   );

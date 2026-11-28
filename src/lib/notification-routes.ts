@@ -20,14 +20,14 @@ export function notificationHref(n: AppNotification, audience: AudienceRole): st
     case "session_reminder":
       if (audience === "customer") return `/customer/sessions`;
       if (audience === "expert") return `/expert/sessions`;
-      return `/admin/sessions`;
+      return `/sccg/sessions`;
     case "expert_assigned":
       if (audience === "customer") return `/customer/sessions`;
       return `/expert/sessions`;
     case "payment_eligible":
     case "payment_approved":
       if (audience === "expert") return `/expert/payments`;
-      return `/admin/expert-payments`;
+      return `/sccg/expert-payments`;
     case "general":
     default:
       // Best-effort: route by relatedId convention if we can spot it.

@@ -19,8 +19,6 @@ import { toast } from "sonner";
 import { savePaymentPreferencesAction, submitWithdrawalRequestAction } from "@/app/actions/expert-payments";
 import type { Expert, ExpertPayment, Session, WithdrawalRequest } from "@/types";
 
-const HONORARIUM_PER_SESSION_BDT = 2000;
-
 const statusLabel: Record<string, { label: string; cls: string }> = {
   eligible: { label: "Awaiting Approval", cls: "bg-yellow-100 text-yellow-700" },
   approved: { label: "Earned / Approved", cls: "bg-blue-100 text-blue-700" },
@@ -46,6 +44,7 @@ interface PaymentsClientProps {
   allSessions?: Session[];
   withdrawalRequests: WithdrawalRequest[];
   rate: number;
+  honorariumRateBdt?: number;
 }
 
 export default function PaymentsClient({
@@ -56,7 +55,10 @@ export default function PaymentsClient({
   allSessions = [],
   withdrawalRequests: initialWithdrawalRequests,
   rate,
+  honorariumRateBdt = 2000,
 }: PaymentsClientProps) {
+  const HONORARIUM_PER_SESSION_BDT = honorariumRateBdt;
+  const rateLabel = `৳${honorariumRateBdt.toLocaleString("en-IN")} BDT`;
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<"earnings" | "withdrawals" | "preferences">("earnings");
   const [withdrawalRequests, setWithdrawalRequests] = useState<WithdrawalRequest[]>(initialWithdrawalRequests);
@@ -75,7 +77,7 @@ export default function PaymentsClient({
   // Session lookup for friendly session title & number
   const sessionById = new Map<string, Session>(allSessions.map((s) => [String(s.id), s]));
 
-  // Derived Honorarium & Withdrawal Stats (2,000 BDT per completed session)
+  // Derived Honorarium & Withdrawal Stats
   const totalHonorariumEarned = payments
     .filter((p) => p.status !== "disputed")
     .reduce((s, p) => s + (p.amount || HONORARIUM_PER_SESSION_BDT), 0);
@@ -155,7 +157,7 @@ export default function PaymentsClient({
         <div>
           <h1 className="text-2xl font-bold text-gray-900">My Earnings & Withdrawals</h1>
           <p className="text-gray-500 text-sm mt-1">
-            Honorarium rate: <span className="font-semibold text-emerald-700">৳2,000 BDT</span> per completed session · Manage your earnings and send withdrawal requests.
+            Honorarium rate: <span className="font-semibold text-emerald-700">{rateLabel}</span> per completed session · Manage your earnings and send withdrawal requests.
           </p>
         </div>
         <Button
@@ -184,7 +186,7 @@ export default function PaymentsClient({
             <DialogHeader>
               <DialogTitle>Send Withdrawal Request</DialogTitle>
               <DialogDescription>
-                Submit a withdrawal request for your session honorarium (৳2,000 BDT per completed session).
+                Submit a withdrawal request for your session honorarium ({rateLabel} per completed session).
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4 py-4">
@@ -261,7 +263,7 @@ export default function PaymentsClient({
           <CardContent>
             <p className="text-2xl font-bold text-emerald-800">{formatBdt(totalHonorariumEarned)}</p>
             <p className="text-xs text-emerald-700/80 mt-1">
-              {payments.length} completed session{payments.length === 1 ? "" : "s"} × ৳2,000 BDT
+              {payments.length} completed session{payments.length === 1 ? "" : "s"} · current rate {rateLabel}
             </p>
           </CardContent>
         </Card>
@@ -349,7 +351,7 @@ export default function PaymentsClient({
               <div>
                 <CardTitle>Session Honorarium History</CardTitle>
                 <CardDescription>
-                  Every completed session automatically credits ৳2,000 BDT honorarium to your earnings.
+                  Every completed session automatically credits {rateLabel} honorarium to your earnings.
                 </CardDescription>
               </div>
             </CardHeader>
@@ -370,7 +372,7 @@ export default function PaymentsClient({
                     {payments.length === 0 ? (
                       <tr>
                         <td colSpan={6} className="py-8 text-center text-gray-400">
-                          No completed session honorariums yet. Once a session is marked completed, ৳2,000 BDT will appear here.
+                          No completed session honorariums yet. Once a session is marked completed, {rateLabel} will appear here.
                         </td>
                       </tr>
                     ) : (

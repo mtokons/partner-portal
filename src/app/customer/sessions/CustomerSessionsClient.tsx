@@ -1,11 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
   Clock,
   ExternalLink,
   FileText,
+  Globe,
   History,
   Paperclip,
   Search,
@@ -14,6 +15,12 @@ import {
 } from "lucide-react";
 import type { Session } from "@/types";
 import { SESSION_LOGIC } from "@/app/(portal)/sccg/assign-expert/AssignExpertClient";
+import {
+  BOOKING_TZ,
+  detectBrowserTimeZone,
+  formatIsoInTimeZone,
+  getTimeZoneInfo,
+} from "@/lib/session-booking-shared";
 
 type TabKey = "upcoming" | "completed" | "history";
 
@@ -52,28 +59,14 @@ function resolveSessionAgenda(session: Session): string {
   return "";
 }
 
-function formatDate(iso?: string): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+function formatDate(iso?: string, tz = BOOKING_TZ): string {
+  const res = formatIsoInTimeZone(iso, tz);
+  return res ? res.dateStr : "—";
 }
 
-function formatTimeRange(iso?: string, durationMinutes = 60): string {
-  if (!iso) return "—";
-  const start = new Date(iso);
-  if (Number.isNaN(start.getTime())) return "—";
-  const end = new Date(start.getTime() + durationMinutes * 60 * 1000);
-  const fmt = (d: Date) =>
-    d.toLocaleTimeString("en-GB", {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  return `${fmt(start)} – ${fmt(end)}`;
+function formatTimeRange(iso?: string, durationMinutes = 60, tz = BOOKING_TZ): string {
+  const res = formatIsoInTimeZone(iso, tz, durationMinutes);
+  return res ? `${res.rangeStr} ${res.tzShort}` : "—";
 }
 
 export default function CustomerSessionsClient({
@@ -86,6 +79,13 @@ export default function CustomerSessionsClient({
   const [activeTab, setActiveTab] = useState<TabKey>(initialTab);
   const [searchQuery, setSearchQuery] = useState("");
   const [popupSession, setPopupSession] = useState<Session | null>(null);
+  const [userTz, setUserTz] = useState<string>(BOOKING_TZ);
+
+  useEffect(() => {
+    setUserTz(detectBrowserTimeZone());
+  }, []);
+
+  const tzInfo = useMemo(() => getTimeZoneInfo(userTz), [userTz]);
 
   const upcomingSessions = useMemo(
     () =>
@@ -130,7 +130,12 @@ export default function CustomerSessionsClient({
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-foreground">My Session</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold text-foreground">My Session</h1>
+            <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-semibold text-primary">
+              <Globe className="w-3 h-3" /> Times shown in {tzInfo.friendly} ({tzInfo.shortLabel})
+            </span>
+          </div>
           <p className="text-sm text-muted-foreground mt-1">
             View your scheduled sessions, completed sessions, and full session history.
           </p>
@@ -229,8 +234,8 @@ export default function CustomerSessionsClient({
                       </div>
                     </td>
                     <td className="py-3.5 px-4 text-foreground">{s.expertName || "Assigned Expert"}</td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">{formatDate(s.scheduledAt)}</td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">{formatTimeRange(s.scheduledAt, s.durationMinutes || 60)}</td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">{formatDate(s.scheduledAt, userTz)}</td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">{formatTimeRange(s.scheduledAt, s.durationMinutes || 60, userTz)}</td>
                     <td className="py-3.5 px-4">
                       <button
                         type="button"
@@ -302,7 +307,7 @@ export default function CustomerSessionsClient({
                       </div>
                     </td>
                     <td className="py-3.5 px-4 text-foreground">{s.expertName || "—"}</td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">{formatDate(s.completedAt || s.scheduledAt)}</td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">{formatDate(s.completedAt || s.scheduledAt, userTz)}</td>
                     <td className="py-3.5 px-4">
                       <button
                         type="button"
@@ -361,8 +366,8 @@ export default function CustomerSessionsClient({
                       </div>
                     </td>
                     <td className="py-3.5 px-4 text-foreground">{s.expertName || "—"}</td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">{formatDate(s.completedAt || s.scheduledAt)}</td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">{formatTimeRange(s.scheduledAt, s.durationMinutes || 60)}</td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">{formatDate(s.completedAt || s.scheduledAt, userTz)}</td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">{formatTimeRange(s.scheduledAt, s.durationMinutes || 60, userTz)}</td>
                     <td className="py-3.5 px-4">
                       <span
                         className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold uppercase ${
@@ -443,13 +448,13 @@ export default function CustomerSessionsClient({
                 <div>
                   <span className="text-muted-foreground block">Date</span>
                   <span className="font-semibold text-foreground mt-0.5 block">
-                    {formatDate(popupSession.completedAt || popupSession.scheduledAt)}
+                    {formatDate(popupSession.completedAt || popupSession.scheduledAt, userTz)}
                   </span>
                 </div>
                 <div>
-                  <span className="text-muted-foreground block">Time (1 Hour Fixed)</span>
+                  <span className="text-muted-foreground block">Time ({tzInfo.shortLabel})</span>
                   <span className="font-semibold text-foreground mt-0.5 block">
-                    {formatTimeRange(popupSession.scheduledAt, popupSession.durationMinutes || 60)}
+                    {formatTimeRange(popupSession.scheduledAt, popupSession.durationMinutes || 60, userTz)}
                   </span>
                 </div>
                 <div>

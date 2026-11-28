@@ -6,6 +6,7 @@ import {
   getSessionsByExpert,
   getExpertPayments,
   getCustomerPackages,
+  DEFAULT_SESSION_RATE_BDT,
 } from "@/lib/sharepoint";
 import { loadRate, fmtBdt } from "@/lib/serverCurrency";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -104,9 +105,12 @@ export default async function ExpertDashboardPage() {
   const scheduled = sessions.filter((s) => s.status === "scheduled").length;
   const pending = sessions.filter((s) => s.status === "pending").length;
 
-  // Honorarium Earnings stats (2,000 BDT per completed session)
-  const HONORARIUM_BDT = 2000;
-  const totalHonorariumBdt = completed * HONORARIUM_BDT;
+  // Honorarium earnings: recorded payment amounts, plus the current rate for completed sessions not yet recorded
+  const HONORARIUM_BDT = expert.sessionRateBdt || DEFAULT_SESSION_RATE_BDT;
+  const recordedSessionIds = new Set(payments.map((p) => String(p.sessionId)));
+  const totalHonorariumBdt =
+    payments.reduce((sum, p) => sum + (p.amount || HONORARIUM_BDT), 0) +
+    sessions.filter((s) => s.status === "completed" && !recordedSessionIds.has(String(s.id))).length * HONORARIUM_BDT;
   const totalEarned = payments.filter((p) => p.status === "paid").reduce((sum, p) => sum + (p.amount || HONORARIUM_BDT), 0);
   const pendingApproval = payments.filter((p) => p.status === "eligible").reduce((sum, p) => sum + (p.amount || HONORARIUM_BDT), 0);
   const approved = Math.max(
@@ -168,7 +172,7 @@ export default async function ExpertDashboardPage() {
 
       {/* Earnings Summary */}
       <Card>
-        <CardHeader><CardTitle>Earnings Summary (৳2,000 BDT / Session)</CardTitle></CardHeader>
+        <CardHeader><CardTitle>Earnings Summary (৳{HONORARIUM_BDT.toLocaleString("en-IN")} BDT / Session)</CardTitle></CardHeader>
         <CardContent>
           <div className="grid grid-cols-3 gap-4">
             <div className="bg-yellow-50 rounded-lg p-4">

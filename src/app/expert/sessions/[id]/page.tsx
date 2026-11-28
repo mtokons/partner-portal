@@ -5,6 +5,7 @@ import { getSessionById, getCustomerPackageById } from "@/lib/sharepoint";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import CompleteSessionButton from "./CompleteSessionButton";
+import { stripFeedbackJsonMarker } from "@/lib/session-feedback-template";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 
@@ -22,7 +23,7 @@ export default async function SessionDetailPage({ params }: { params: Promise<{ 
   const pkg = await getCustomerPackageById(session.customerPackageId);
 
   return (
-    <div className="max-w-2xl space-y-6">
+    <div className="max-w-4xl space-y-6">
       <Link
         href={session.customerId ? `/expert/candidates/${session.customerId}` : "/expert/candidates"}
         className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors group"
@@ -100,22 +101,36 @@ export default async function SessionDetailPage({ params }: { params: Promise<{ 
           )}
           {session.expertNotes && (
             <div className="pt-2 border-t">
-              <p className="text-sm text-gray-500 mb-1">Expert Notes (internal)</p>
-              <p className="text-sm text-indigo-800 italic">{session.expertNotes}</p>
+              <p className="text-sm text-gray-500 mb-1">Expert Feedback Summary</p>
+              <p className="text-sm text-indigo-800 whitespace-pre-line">{stripFeedbackJsonMarker(session.expertNotes)}</p>
             </div>
           )}
         </CardContent>
       </Card>
 
-      {/* Complete session form */}
-      {session.status === "scheduled" && (
-        <Card>
-          <CardHeader><CardTitle>Mark Session as Completed</CardTitle></CardHeader>
-          <CardContent>
-            <CompleteSessionButton sessionId={session.id} />
-          </CardContent>
-        </Card>
-      )}
+      {/* Guided Expert Session Input Sheet & PDF Report Preview */}
+      <Card>
+        <CardHeader>
+          <CardTitle>
+            {session.status === "completed"
+              ? "Expert Session Feedback Report (PDF View & Edit)"
+              : "Expert Session Input Sheet & Report Generator"}
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <CompleteSessionButton
+            sessionId={session.id}
+            initialNotes={session.expertNotes}
+            candidateName={session.customerName}
+            candidateType={session.candidateType}
+            sessionTitle={`${session.sessionTitle || `Session ${session.sessionNumber}`} (${session.sessionNumber} of ${session.totalSessions})`}
+            expertName={session.expertName}
+            scheduledAt={session.completedAt || session.scheduledAt}
+            initialDuration={session.durationMinutes || 60}
+            isCompleted={session.status === "completed"}
+          />
+        </CardContent>
+      </Card>
     </div>
   );
 }

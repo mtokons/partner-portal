@@ -50,9 +50,9 @@ export default function AdminManual({ userName }: { userName: string }) {
 
       <ManualSection step={4} title="Sales & CRM" icon={<ShoppingCart className="h-4 w-4 text-rose-400" />}>
         <FeatureRow label="Manage Products" href="/admin/products" desc="Create and update service catalogue products." />
-        <FeatureRow label="Register Candidate" href="/admin/candidates/new" desc="Admin-level candidate registration wizard." />
+        <FeatureRow label="Register Candidate" href="/sccg/candidates/new" desc="Admin-level candidate registration wizard." />
         <FeatureRow label="All Orders" href="/admin/orders" desc="Cross-partner service order overview." />
-        <FeatureRow label="All Sessions" href="/admin/sessions" desc="Full session activity." />
+        <FeatureRow label="All Sessions" href="/sccg/sessions" desc="Full session activity." />
         <FeatureRow label="Bookings & Leads" href="/sales/bookings" desc="External booking and lead management." />
       </ManualSection>
 
@@ -61,7 +61,7 @@ export default function AdminManual({ userName }: { userName: string }) {
         <FeatureRow label="Invoices" href="/admin/invoices" desc="All issued invoices." />
         <FeatureRow label="Payments" href="/admin/payments" desc="All received payments." />
         <FeatureRow label="Payouts" href="/admin/payouts" desc="Partner payout management." />
-        <FeatureRow label="Expert Payments" href="/admin/expert-payments" desc="Expert and teacher payment records." />
+        <FeatureRow label="Expert Payments" href="/sccg/expert-payments" desc="Expert and teacher payment records." />
         <FeatureRow label="Financial Reports" href="/admin/reports" desc="Aggregated reports for accounting." />
       </ManualSection>
 
@@ -76,22 +76,22 @@ export default function AdminManual({ userName }: { userName: string }) {
         <FeatureRow label="Promotions" href="/admin/promotions" desc="Active promotions and campaigns." />
         <FeatureRow label="Referrals" href="/admin/referrals" desc="Referral tracking and management." />
         <FeatureRow label="Commission Rules" href="/admin/commission-rules" desc="Set and update partner commission structures." />
-        <FeatureRow label="Commission Ledger" href="/admin/commissions" desc="View all commission records." />
+        <FeatureRow label="Commission Ledger" href="/commissions" desc="View all commission records." />
       </ManualSection>
 
       <ManualSection step={8} title="Human Resources" icon={<Building2 className="h-4 w-4 text-rose-400" />}>
         <FeatureRow label="HR Dashboard" href="/admin/hr" desc="Employee summary and HR overview." />
-        <FeatureRow label="Employees" href="/admin/hr/employees" desc="Manage employee records." />
+        <FeatureRow label="Employees" href="/sccg/hr/employees" desc="Manage employee records." />
       </ManualSection>
 
       <ManualSection step={9} title="Language School" icon={<GraduationCap className="h-4 w-4 text-rose-400" />}>
-        <FeatureRow label="School Dashboard" href="/admin/school" desc="Language school operational overview." />
-        <FeatureRow label="Courses" href="/admin/school/courses" desc="Manage course catalogue." />
-        <FeatureRow label="Batches" href="/admin/school/batches" desc="Manage student batches." />
-        <FeatureRow label="Enrollments" href="/admin/school/enrollments" desc="Student enrolment management." />
-        <FeatureRow label="Teachers" href="/admin/school/teachers" desc="Teacher assignments and profiles." />
-        <FeatureRow label="Certificates" href="/admin/school/certificates" desc="School completion certificates." />
-        <FeatureRow label="All Students" href="/admin/school/students" desc="Full student list." />
+        <FeatureRow label="School Dashboard" href="/sccg/school" desc="Language school operational overview." />
+        <FeatureRow label="Courses" href="/sccg/school/courses" desc="Manage course catalogue." />
+        <FeatureRow label="Batches" href="/sccg/school/batches" desc="Manage student batches." />
+        <FeatureRow label="Enrollments" href="/sccg/school/enrollments" desc="Student enrolment management." />
+        <FeatureRow label="Teachers" href="/sccg/school/teachers" desc="Teacher assignments and profiles." />
+        <FeatureRow label="Certificates" href="/sccg/school/certificates" desc="School completion certificates." />
+        <FeatureRow label="All Students" href="/sccg/school/students" desc="Full student list." />
       </ManualSection>
 
       <ManualSection step={10} title="Administration" icon={<Mail className="h-4 w-4 text-rose-400" />}>

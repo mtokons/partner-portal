@@ -1,3 +1,3 @@
-import UserManualPage from "@/app/(shared)/user-manual/page";
+import MenuManagementPage from "@/app/(portal)/admin/menu-management/page";
 
-export default UserManualPage;
+export default MenuManagementPage;

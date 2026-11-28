@@ -90,7 +90,7 @@ export function RowActions({
             </DropdownMenuItem>
           )}
           {onHold && (
-            <DropdownMenuItem onSelect={() => runAction(onHold, isOnHold ? "Resumed" : "Put on hold")}>
+            <DropdownMenuItem onClick={() => runAction(onHold, isOnHold ? "Resumed" : "Put on hold")}>
               {isOnHold ? <Play className="h-4 w-4 mr-2" /> : <Pause className="h-4 w-4 mr-2" />}
               {isOnHold ? "Resume" : "Hold"}
             </DropdownMenuItem>
@@ -100,10 +100,7 @@ export function RowActions({
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 variant="destructive"
-                onSelect={(e) => {
-                  e.preventDefault();
-                  setConfirmOpen(true);
-                }}
+                onClick={() => setConfirmOpen(true)}
               >
                 <Trash2 className="h-4 w-4 mr-2" /> Delete
               </DropdownMenuItem>

@@ -121,7 +121,7 @@ async function buildRolesForEmail(email: string, firebaseProfile?: FirebaseUserP
     if (!partnerId) partnerId = customer.partnerId;
     if (!company) company = customer.company || "";
     if (!name) name = customer.name;
-    if (!firebaseProfile && primaryRole === "customer") primaryRole = "customer";
+    if (!firebaseProfile && !isAdminDomain) primaryRole = "customer";
   }
 
   // 3. Check SharePoint Experts
@@ -130,11 +130,16 @@ async function buildRolesForEmail(email: string, firebaseProfile?: FirebaseUserP
     if (!roles.includes("expert")) roles.push("expert");
     expertId = expert.id;
     if (!name) name = expert.name;
-    if (!firebaseProfile && primaryRole === "expert") primaryRole = "expert";
+    if (!firebaseProfile && !isAdminDomain && !customer) primaryRole = "expert";
     if (!company) company = expert.specialization;
   }
 
-  // 4. Final Role Consolidation (Ensure Firebase role is always present)
+  // 4. Final Role Consolidation (Ensure Firebase role is always present and takes precedence)
+  if (isAdminDomain) {
+    primaryRole = "admin";
+  } else if (firebaseRole) {
+    primaryRole = firebaseRole;
+  }
   if (!roles.includes(primaryRole)) roles.push(primaryRole);
   const isAnyAdmin = primaryRole === "admin" || primaryRole === "project-admin";
   if (isAnyAdmin) {
@@ -265,21 +270,23 @@ async function verifyOrUpdatePassword(
   if (!p) return false;
   const h = (storedHash || "").trim();
 
-  // If no passwordHash is stored in SharePoint yet, auto-set on first login
+  // Require a stored password hash for legacy authentication.
   if (!h) {
+    return false;
+  }
+
+  // 1. Direct match (plain text)
+  if (p === h) {
     if (onFirstLoginSetHash) {
       try {
         const newHash = await hash(p, 10);
         await onFirstLoginSetHash(newHash);
       } catch (e) {
-        console.warn("[auth] Failed to auto-set initial passwordHash:", e);
+        console.warn("[auth] Failed to upgrade plain-text passwordHash:", e);
       }
     }
     return true;
   }
-
-  // 1. Direct match (plain text)
-  if (p === h) return true;
 
   // 2. Bcrypt compare
   try {
@@ -295,6 +302,18 @@ async function verifyOrUpdatePassword(
         const password = (credentials.password as string).trim();
         const portal = (credentials.portal as string) || "";
         const isAdminDomainUser = isAdminEmail(email);
+
+        // If this email has a Firebase Auth account, Firebase is authoritative —
+        // never allow legacy fallback after Firebase rejected the password.
+        try {
+          const { getAdminAuth } = await import("@/lib/firebase-admin");
+          const existingFbUser = await getAdminAuth().getUserByEmail(email).catch(() => null);
+          if (existingFbUser) {
+            return null;
+          }
+        } catch {
+          // Ignore admin SDK initialization errors in local/offline environments
+        }
 
         // If portal explicitly provided, restrict lookup to that store
         if (portal === "customer") {
@@ -344,7 +363,7 @@ async function verifyOrUpdatePassword(
               await updatePartner(partner.id, { passwordHash: newHash });
             }
           );
-          if (!isValid && !isAdminDomainUser) return null;
+          if (!isValid) return null;
 
           const effectiveRoles = rolesInfo.roles.includes("admin") || isAdminDomainUser
             ? Array.from(new Set([...rolesInfo.roles, "admin", "partner", "partner-individual", "partner-institutional"]))
@@ -368,18 +387,6 @@ async function verifyOrUpdatePassword(
         if (customer && customer.status !== "suspended") {
           const isValid = await verifyOrUpdatePassword(password, customer.passwordHash);
           if (!isValid) return null;
-          return {
-            id: customer.id, name: customer.name, email: customer.email,
-            role: rolesInfo.primaryRole, roles: rolesInfo.roles,
-            primaryConsole: resolveConsole(rolesInfo.roles),
-            partnerId: customer.partnerId, company: customer.company || "",
-            customerId: customer.id, expertId: rolesInfo.expertId,
-            partnerType: rolesInfo.partnerType, coinBalance: rolesInfo.coinBalance,
-            tierStatus: rolesInfo.tierStatus, marginPercentage: rolesInfo.marginPercentage,
-          } as SessionUser;
-        }
-
-        if (customer && customer.status !== "suspended") {
           import("@/lib/customer-candidate-sync")
             .then((m) =>
               m.ensureCustomerCandidateRecord({
@@ -391,6 +398,15 @@ async function verifyOrUpdatePassword(
               })
             )
             .catch(() => {});
+          return {
+            id: customer.id, name: customer.name, email: customer.email,
+            role: rolesInfo.primaryRole, roles: rolesInfo.roles,
+            primaryConsole: resolveConsole(rolesInfo.roles),
+            partnerId: customer.partnerId, company: customer.company || "",
+            customerId: customer.id, expertId: rolesInfo.expertId,
+            partnerType: rolesInfo.partnerType, coinBalance: rolesInfo.coinBalance,
+            tierStatus: rolesInfo.tierStatus, marginPercentage: rolesInfo.marginPercentage,
+          } as SessionUser;
         }
 
         const expert = await Repository.experts.getByEmail(email);
@@ -406,52 +422,6 @@ async function verifyOrUpdatePassword(
             coinBalance: rolesInfo.coinBalance,
             tierStatus: rolesInfo.tierStatus, marginPercentage: rolesInfo.marginPercentage,
           } as SessionUser;
-        }
-
-        // Admin fallback provision if email is an @mysccg.de admin domain user
-        if (isAdminDomainUser) {
-          const adminRoles = ["admin", "partner", "partner-individual", "partner-institutional"];
-          return {
-            id: "admin_" + email.replace(/[^a-z0-9]/g, "_"),
-            name: email.split("@")[0].toUpperCase() + " (SCCG Admin)",
-            email: email,
-            role: "admin",
-            roles: adminRoles,
-            primaryConsole: "/admin/overview",
-            company: "SCCG Career Lab Germany",
-          } as SessionUser;
-        }
-
-        // Check Firestore users collection on server
-        try {
-          const { getAdminFirestore } = await import("@/lib/firebase-admin");
-          const db = getAdminFirestore();
-          const snap = await db.collection("users").where("email", "==", email).limit(1).get();
-          if (!snap.empty) {
-            const profile = snap.docs[0].data() as FirebaseUserProfile;
-            if (profile && profile.status !== "suspended") {
-              const ri = await buildRolesForEmail(email, profile);
-              return {
-                id: profile.uid,
-                name: profile.displayName || profile.email.split("@")[0],
-                email: profile.email,
-                role: ri.primaryRole,
-                roles: ri.roles,
-                primaryConsole: resolveConsole(ri.roles),
-                partnerId: ri.partnerId,
-                company: profile.company || ri.company || "",
-                customerId: ri.customerId,
-                expertId: ri.expertId,
-                partnerType: ri.partnerType,
-                coinBalance: ri.coinBalance,
-                tierStatus: ri.tierStatus,
-                marginPercentage: ri.marginPercentage,
-                dashboardOverride: (profile.dashboardOverride || "").trim() || undefined,
-              } as SessionUser;
-            }
-          }
-        } catch (fsErr) {
-          console.warn("[auth] Firestore server-side fallback lookup:", fsErr);
         }
 
         return null;

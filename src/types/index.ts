@@ -201,6 +201,8 @@ export interface Installment {
 export interface Transaction {
   id: string;
   clientId: string;
+  /** Stored in the list Title so legacy/unknown clients still display a name */
+  clientName?: string;
   partnerId: string;
   type: TransactionType;
   amount: number;
@@ -374,8 +376,14 @@ export interface Expert {
   status: ExpertStatus;
   rating: number; // 1.0–5.0
   totalSessionsCompleted: number;
+  /** Additional legacy sessions recorded manually (e.g. Updated by Rabiul H Chowdhury in Expert_Session.xlsx) */
+  updatedByRabiulCount?: number;
+  /** Historical logged count from Expert_Session.xlsx */
+  historicalLoggedCount?: number;
   /** EUR paid to expert per completed session */
   ratePerSession: number;
+  /** BDT honorarium credited per completed session (falls back to 2,000 BDT when unset) */
+  sessionRateBdt?: number;
   paymentMethodType?: "bank_transfer" | "ewallet";
   paymentMethodDetails?: string;
   createdAt: string;
@@ -419,6 +427,7 @@ export interface ExpertPayment {
   customerId: string;
   customerName?: string;
   partnerId: string;
+  serviceType?: "Career Consultancy" | "Language Class" | string;
   amount: number;
   currency: string;
   amountEur?: number;
@@ -1238,6 +1247,52 @@ export type EmploymentType =
   | "intern"
   | "probation";
 
+export type PayrollCountry = "BD" | "DE";
+export type PayrollCurrency = "BDT" | "EUR";
+
+export interface SalaryComponent {
+  key: string;
+  label: string;
+  amount: number;
+  kind: "earning" | "deduction";
+}
+
+export type PayslipStatus = "draft" | "issued" | "paid";
+
+/** One salary statement per employee per month (Firestore `payslips`, id = `${period}_${employeeId}`). */
+export interface Payslip {
+  id: string;
+  period: string; // YYYY-MM
+  employeeId: string;
+  employeeName: string;
+  employeeEmail: string;
+  sccgId: string;
+  designation: string;
+  department: string;
+  country: PayrollCountry;
+  currency: PayrollCurrency;
+  components: SalaryComponent[];
+  grossEarnings: number;
+  totalDeductions: number;
+  netPay: number;
+  workingDays?: number;
+  paidDays?: number;
+  status: PayslipStatus;
+  paymentDate?: string;
+  paymentMethod?: string;
+  paymentReference?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  notes?: string;
+  emailedAt?: string;
+  emailedTo?: string;
+  emailCount?: number;
+  createdAt: string;
+  createdBy: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
 export interface Employee {
   id: string;
   sccgId: string;
@@ -1268,6 +1323,9 @@ export interface Employee {
   reportsToName?: string;
   baseSalary?: number;
   salaryCurrency?: "BDT" | "EUR";
+  /** Payroll country: BD paid in BDT, DE paid in EUR */
+  payrollCountry?: PayrollCountry;
+  salaryComponents?: SalaryComponent[];
   bankAccountName?: string;
   bankAccountNumber?: string;
   bankName?: string;
@@ -1379,6 +1437,7 @@ export interface SchoolBatch {
   batchName: string;
   teacherId: string;
   teacherName: string;
+  expertId?: string;
   coordinatorId?: string;
   coordinatorName?: string;
   startDate: string;
@@ -1386,11 +1445,17 @@ export interface SchoolBatch {
   schedule: string;
   maxStudents: number;
   enrolledStudents: number;
+  totalSessions?: number;
+  completedSessions?: number;
   status: BatchStatus;
   classroomOrLink?: string;
   notes?: string;
   courseFeeEur?: number;
   totalRevenueEur?: number;
+  grossRevenueBdt?: number;
+  teacherPayableBdt?: number;
+  sccgAdjustmentBdt?: number;
+  sccgAdjustmentNote?: string;
   teacherSharePercent?: number; // default 70
   coordinatorSharePercent?: number; // default 5
   sccgSharePercent?: number; // default 25
@@ -1501,6 +1566,8 @@ export interface SchoolTeacher {
   bio?: string;
   roleCategory?: SchoolTeamRole;
   revenueSharePercent?: number; // % of course netFee teacher earns after batch completes (default 70)
+  sccgAdjustmentBdt?: number; // manual SCCG portion adjustment in BDT (+ deducts for SCCG, - credits teacher)
+  sccgAdjustmentNote?: string;
   walletBalance?: number;
   assignedBatches?: string[];
   status: "active" | "inactive";

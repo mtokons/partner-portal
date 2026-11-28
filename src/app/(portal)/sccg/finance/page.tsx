@@ -72,7 +72,8 @@ export default async function SccgFinancePage() {
           { href: "/sccg/finance/payments", title: "Payments", description: "Inspect the transaction ledger." },
           { href: "/sccg/finance/payouts", title: "Payouts", description: "Track partner, expert and referral payouts." },
           { href: "/sccg/finance/expenses", title: "Expenses", description: "Record and categorise SCCG monthly operating expenses." },
-          { href: "/sccg/finance/reports", title: "Reports", description: "Reconcile allocations, collections and costs." },
+          { href: "/sccg/finance/reports", title: "Reports & Power BI", description: "Interactive Power BI visualisations, SharePoint analytics and embedded reports." },
+          { href: "/sccg/power-bi", title: "Power BI Hub", description: "Full-screen Power BI analytics connected to SharePoint & portal data." },
         ].map((item) => (
           <Link key={item.href} href={item.href} className="group rounded-xl border border-border bg-card p-4 hover:border-primary/50 hover:bg-muted/40">
             <div className="flex items-center justify-between"><h2 className="font-semibold text-foreground">{item.title}</h2><ArrowRight className="h-4 w-4 text-muted-foreground transition-transform group-hover:translate-x-1" /></div>

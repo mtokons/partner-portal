@@ -21,7 +21,11 @@ export default async function ExpertSessionOverviewPage() {
           {result.error || "Failed to load sessions."}
         </div>
       ) : (
-        <SessionOverviewClient sessions={result.data.sessions} experts={result.data.experts} />
+        <SessionOverviewClient
+          sessions={result.data.sessions}
+          experts={result.data.experts}
+          candidates={result.data.candidates}
+        />
       )}
     </div>
   );

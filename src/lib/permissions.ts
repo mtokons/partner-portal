@@ -152,6 +152,10 @@ const PERMISSION_MAP = {
   "helpdesk.ticket.view.own": ["partner-individual", "partner-institutional"],
   "helpdesk.ticket.view.all": ["admin", "sccg-staff"],
   "helpdesk.ticket.respond": ["admin", "sccg-staff"],
+
+  // SCCG Dashboard & Referrals
+  "dashboard.view.sccg": ["admin", "sccg-admin", "sccg-staff", "finance"],
+  "referral.manage": ["admin", "sccg-admin", "sccg-staff", "finance"],
 } as const;
 
 export type Permission = keyof typeof PERMISSION_MAP;
@@ -180,7 +184,11 @@ export async function requirePermission(permission: Permission): Promise<Session
       ? ["admin", "sccg-admin", "school-manager", "sccg-staff"]
       : []),
   ];
-  const allowedRoles = PERMISSION_MAP[permission] as readonly string[];
+  const allowedRoles = (PERMISSION_MAP[permission] as readonly string[]) || [
+    "admin",
+    "sccg-admin",
+    "sccg-staff",
+  ];
 
   const hasPermission = effectiveRoles.some((r: string) => allowedRoles.includes(r));
 

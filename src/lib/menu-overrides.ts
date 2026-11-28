@@ -10,21 +10,29 @@
  */
 
 import { getAdminFirestore } from "@/lib/firebase-admin";
-import { getAllAvailableMenuItems } from "@/lib/menu-engine";
-import type { MenuConfigRecord } from "@/lib/menu-engine";
+import {
+  DEFAULT_MENUS,
+  getAllAvailableMenuItems,
+  resolveConsole,
+  UNAVAILABLE_MENU_KEYS,
+  type ConsoleType,
+  type MenuConfigRecord,
+} from "@/lib/menu-engine";
 
 const COLLECTION = "menuOverrides";
 
 function toRecord(id: string, d: Record<string, any>): MenuConfigRecord {
   return {
     id,
-    scope: d.scope === "role" ? "role" : "user",
+    scope: d.scope === "console" ? "console" : d.scope === "role" ? "role" : "user",
+    consoleTarget: d.consoleTarget || undefined,
     roleTarget: d.roleTarget || undefined,
     userTarget: d.userTarget || undefined,
     menuKey: String(d.menuKey || ""),
     label: String(d.label || ""),
     href: String(d.href || ""),
     icon: String(d.icon || "Circle"),
+    groupKey: d.groupKey ? String(d.groupKey) : undefined,
     groupName: String(d.groupName || "General"),
     groupOrder: Number(d.groupOrder ?? 99),
     itemOrder: Number(d.itemOrder ?? 99),
@@ -75,16 +83,141 @@ export async function getRoleMenuOverrides(roles: string[]): Promise<MenuConfigR
   }
 }
 
+export async function getConsoleMenuOverrides(consoleTarget: ConsoleType): Promise<MenuConfigRecord[]> {
+  try {
+    const db = getAdminFirestore();
+    const snap = await db
+      .collection(COLLECTION)
+      .where("consoleTarget", "==", consoleTarget)
+      .get();
+    return snap.docs
+      .filter((doc) => doc.data().scope === "console")
+      .map((doc) => toRecord(doc.id, doc.data()));
+  } catch (err) {
+    console.warn("[menu-overrides] getConsoleMenuOverrides failed:", err);
+    return [];
+  }
+}
+
 /** Combined role + user overrides for a rendering layout. */
 export async function getMenuOverridesForUser(
   email: string | null | undefined,
   roles: string[]
 ): Promise<{ roleOverrides: MenuConfigRecord[]; userOverrides: MenuConfigRecord[] }> {
-  const [roleOverrides, userOverrides] = await Promise.all([
+  const [consoleOverrides, roleOverrides, userOverrides] = await Promise.all([
+    getConsoleMenuOverrides(resolveConsole(roles)),
     getRoleMenuOverrides(roles),
     getUserMenuOverrides(email || ""),
   ]);
-  return { roleOverrides, userOverrides };
+  return { roleOverrides: [...consoleOverrides, ...roleOverrides], userOverrides };
+}
+
+export interface ConsoleMenuItemInput {
+  menuKey: string;
+  label: string;
+  href: string;
+  icon: string;
+  groupKey: string;
+  groupName: string;
+  groupOrder: number;
+  itemOrder: number;
+  isEnabled: boolean;
+  isLocked: boolean;
+}
+
+export interface ConsoleMenuItem extends ConsoleMenuItemInput {
+  isDefault: boolean;
+}
+
+export async function getConsoleMenuConfiguration(consoleTarget: ConsoleType): Promise<ConsoleMenuItem[]> {
+  const defaults = DEFAULT_MENUS[consoleTarget].filter((item) => !UNAVAILABLE_MENU_KEYS.has(item.key));
+  const overrides = await getConsoleMenuOverrides(consoleTarget);
+  const overrideByKey = new Map(overrides.map((override) => [override.menuKey, override]));
+
+  return defaults.map((item) => {
+    const override = overrideByKey.get(item.key);
+    return {
+      menuKey: item.key,
+      label: override?.label || item.label,
+      href: item.href,
+      icon: item.icon,
+      groupKey: override?.groupKey || item.group,
+      groupName: override?.groupName || item.groupLabel,
+      groupOrder: override?.groupOrder ?? item.groupOrder,
+      itemOrder: override?.itemOrder ?? item.itemOrder,
+      isEnabled: item.isLocked ? true : (override?.isEnabled ?? item.isEnabled),
+      isLocked: item.isLocked,
+      isDefault: item.isDefault,
+    };
+  });
+}
+
+export async function replaceConsoleMenuConfiguration(
+  consoleTarget: ConsoleType,
+  items: ConsoleMenuItemInput[],
+  actorEmail: string
+): Promise<void> {
+  const defaults = DEFAULT_MENUS[consoleTarget];
+  if (!defaults) throw new Error("Choose a valid console.");
+  if (!Array.isArray(items) || items.length !== defaults.filter((item) => !UNAVAILABLE_MENU_KEYS.has(item.key)).length) {
+    throw new Error("Menu configuration is incomplete. Reload the page and try again.");
+  }
+
+  const catalog = new Map(defaults.map((item) => [item.key, item]));
+  const seen = new Set<string>();
+  const prepared = items.map((item) => {
+    const known = catalog.get(item.menuKey);
+    if (!known || UNAVAILABLE_MENU_KEYS.has(item.menuKey)) throw new Error(`Unknown menu item: ${item.menuKey}`);
+    if (seen.has(item.menuKey)) throw new Error(`Duplicate menu item: ${item.menuKey}`);
+    seen.add(item.menuKey);
+    if (item.href !== known.href || item.icon !== known.icon) {
+      throw new Error(`Menu route or icon does not match its catalog entry: ${item.menuKey}`);
+    }
+
+    const label = String(item.label || "").trim().slice(0, 80);
+    const groupName = String(item.groupName || "").trim().slice(0, 50);
+    const groupKey = String(item.groupKey || "").trim().toLowerCase();
+    if (!label || !groupName || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(groupKey)) {
+      throw new Error(`Menu label or group is invalid: ${item.menuKey}`);
+    }
+    if (!Number.isFinite(item.groupOrder) || !Number.isFinite(item.itemOrder)) {
+      throw new Error(`Menu order is invalid: ${item.menuKey}`);
+    }
+
+    return {
+      ...item,
+      label,
+      groupKey,
+      groupName,
+      isEnabled: known.isLocked ? true : item.isEnabled === true,
+      isLocked: known.isLocked,
+    };
+  });
+  if (seen.size !== defaults.filter((item) => !UNAVAILABLE_MENU_KEYS.has(item.key)).length) {
+    throw new Error("Menu configuration is incomplete. Reload the page and try again.");
+  }
+
+  const db = getAdminFirestore();
+  const col = db.collection(COLLECTION);
+  const existing = await col
+    .where("consoleTarget", "==", consoleTarget)
+    .get();
+  const batch = db.batch();
+  existing.docs.filter((doc) => doc.data().scope === "console").forEach((doc) => batch.delete(doc.ref));
+
+  const now = new Date().toISOString();
+  for (const item of prepared) {
+    batch.set(col.doc(), {
+      ...item,
+      scope: "console",
+      consoleTarget,
+      isDefault: true,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: actorEmail || "",
+    });
+  }
+  await batch.commit();
 }
 
 export interface UserMenuItemInput {

@@ -8,8 +8,8 @@ export type AccessPolicy = {
 };
 
 const POLICIES: AccessPolicy[] = [
+  { roles: ["sccg-admin", "sccg-staff", "admin", "project-admin"], console: "sccg", dashboard: "/sccg/dashboard", routePrefixes: ["/sccg"] },
   { roles: ["admin", "project-admin", "sccg-admin", "sccg-staff"], console: "admin", dashboard: "/admin/overview", routePrefixes: ["/admin"] },
-  { roles: ["admin", "project-admin", "sccg-admin", "sccg-staff"], console: "sccg", dashboard: "/sccg/dashboard", routePrefixes: ["/sccg"] },
   { roles: ["school-manager"], console: "school-admin", dashboard: "/admin/school", routePrefixes: ["/admin/school"] },
   { roles: ["project-partner", "project-partner-admin"], console: "project-partner", dashboard: "/project-partner/dashboard", routePrefixes: ["/project-partner"] },
   { roles: ["job-seeker"], console: "job-seeker", dashboard: "/job-seeker/dashboard", routePrefixes: ["/job-seeker"] },
@@ -41,14 +41,40 @@ export function getAccessPolicies(): AccessPolicy[] {
 
 export function getPolicyForRole(role: string | undefined | null): AccessPolicy | null {
   const normalized = normalizeRoles(role ? [role] : [])[0];
+  if (!normalized) return null;
+  if (normalized === "sccg-admin" || normalized === "sccg-staff") {
+    return POLICIES.find((policy) => policy.console === "sccg") || null;
+  }
+  if (normalized === "admin" || normalized === "project-admin") {
+    return POLICIES.find((policy) => policy.console === "admin") || null;
+  }
   return POLICIES.find((policy) => policy.roles.includes(normalized)) || null;
 }
 
 export function resolvePrimaryRole(roles: string[] | undefined | null): string | null {
   const normalized = normalizeRoles(roles);
-  for (const policy of POLICIES) {
-    const role = normalized.find((candidate) => policy.roles.includes(candidate));
-    if (role) return role;
+  const priority = [
+    "sccg-admin",
+    "sccg-staff",
+    "admin",
+    "project-admin",
+    "school-manager",
+    "project-partner-admin",
+    "project-partner",
+    "job-seeker",
+    "job-partner",
+    "ausbildung-seeker",
+    "ausbildung-partner",
+    "partner",
+    "partner-individual",
+    "partner-institutional",
+    "expert",
+    "teacher",
+    "customer",
+    "student",
+  ];
+  for (const candidate of priority) {
+    if (normalized.includes(candidate)) return candidate;
   }
   return null;
 }

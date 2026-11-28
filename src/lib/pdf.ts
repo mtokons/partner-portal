@@ -418,11 +418,14 @@ function pdfSafe(text: string): string {
 let holoLogoCache: string | null | undefined;
 function loadHoloLogo(): string | null {
   if (holoLogoCache !== undefined) return holoLogoCache;
+  if (typeof window !== "undefined") {
+    holoLogoCache = null;
+    return holoLogoCache;
+  }
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const fs = require("fs") as typeof import("fs");
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const path = require("path") as typeof import("path");
+    const req = eval("require") as NodeRequire;
+    const fs = req("fs") as typeof import("fs");
+    const path = req("path") as typeof import("path");
     const buf = fs.readFileSync(path.join(process.cwd(), "public", "assets", "sccg-logo-holo.png"));
     holoLogoCache = `data:image/png;base64,${buf.toString("base64")}`;
   } catch {

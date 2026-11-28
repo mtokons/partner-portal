@@ -1,4 +1,5 @@
 import { requireSccgAccess } from "@/lib/admin-guard";
+import { getSessionTemplates } from "@/lib/session-templates";
 import { fetchAssignExpertDataAction } from "./actions";
 import AssignExpertClient from "./AssignExpertClient";
 
@@ -11,7 +12,7 @@ export default async function AssignExpertPage({
 }) {
   await requireSccgAccess();
   const resolvedSearchParams = searchParams ? await searchParams : undefined;
-  const result = await fetchAssignExpertDataAction();
+  const [result, templates] = await Promise.all([fetchAssignExpertDataAction(), getSessionTemplates()]);
 
   return (
     <div className="space-y-6">
@@ -29,6 +30,7 @@ export default async function AssignExpertPage({
         <AssignExpertClient
           packages={result.data.packages}
           experts={result.data.experts}
+          templates={templates}
           initialCandidateId={resolvedSearchParams?.candidateId}
         />
       )}

@@ -60,7 +60,7 @@ if ([System.IO.File]::Exists($PatchArchive)) { [System.IO.File]::Delete($PatchAr
 
 # 4. Extract and instantaneous container restart
 Write-Host '🔄 [4/4] Applying update and restarting portal container...' -ForegroundColor Yellow
-$RemoteCmd = 'mkdir -p ~/partner-portal/.next/standalone && tar xzf /tmp/sccg-patch.tar.gz -C ~/partner-portal/.next/standalone && chmod -R a+rX ~/partner-portal/.next/standalone && rm -f /tmp/sccg-patch.tar.gz && cd ~/partner-portal && export COMPOSE_PROJECT_NAME=partner-portal-main && sudo docker compose -p partner-portal-main up -d --no-deps portal && sudo docker compose -p partner-portal-main restart portal'
+$RemoteCmd = 'mkdir -p ~/partner-portal/.next/standalone ~/partner-portal/.next/static ~/partner-portal/public && tar xzf /tmp/sccg-patch.tar.gz -C ~/partner-portal/.next/standalone && cp -r ~/partner-portal/.next/standalone/.next/static/. ~/partner-portal/.next/static/ 2>/dev/null || true && cp -r ~/partner-portal/.next/standalone/public/. ~/partner-portal/public/ 2>/dev/null || true && chmod -R a+rX ~/partner-portal/.next/standalone && rm -f /tmp/sccg-patch.tar.gz && cd ~/partner-portal && export COMPOSE_PROJECT_NAME=partner-portal-main && sudo docker compose -p partner-portal-main build portal && sudo docker compose -p partner-portal-main up -d --no-deps --force-recreate portal'
 
 ssh -i $SshKey -o StrictHostKeyChecking=no $VpsHost $RemoteCmd
 
