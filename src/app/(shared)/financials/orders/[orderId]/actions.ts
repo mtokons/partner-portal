@@ -4,6 +4,7 @@ import { getEffectiveSession } from "@/lib/effective-user";
 import type { SessionUser } from "@/types";
 import { getSalesOrderById, updateSalesOrder, createTransaction } from "@/lib/sharepoint";
 import { revalidatePath } from "next/cache";
+import { approveReferralConversionsForOrder } from "@/lib/referral-system";
 
 export async function paySalesOrderAction(orderId: string, method: string) {
   const session = await getEffectiveSession();
@@ -38,6 +39,11 @@ export async function paySalesOrderAction(orderId: string, method: string) {
     status: "completed",
     updatedAt: new Date().toISOString(),
   });
+
+  // Paid → any referral commission on this order becomes payable.
+  await approveReferralConversionsForOrder(orderId, user.email || user.name || "order-payment").catch((err) =>
+    console.warn("Referral commission approval failed:", err)
+  );
 
   revalidatePath(`/financials/orders/${orderId}`);
   revalidatePath("/partner/finance");

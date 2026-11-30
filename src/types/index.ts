@@ -144,6 +144,8 @@ export type AuditAction =
   | "project_delete"
   | "project_cv_upload"
   | "project_cv_delete"
+  | "referral_code_create"
+  | "referral_code_update"
   | "other";
 
 export interface ActivityLog {
@@ -1451,9 +1453,11 @@ export interface SchoolBatch {
   classroomOrLink?: string;
   notes?: string;
   courseFeeEur?: number;
+  courseFeeBdt?: number;
   totalRevenueEur?: number;
   grossRevenueBdt?: number;
   teacherPayableBdt?: number;
+  coordinatorPayableBdt?: number;
   sccgAdjustmentBdt?: number;
   sccgAdjustmentNote?: string;
   teacherSharePercent?: number; // default 70
@@ -1490,11 +1494,28 @@ export interface SchoolEnrollment {
   courseId: string;
   courseName: string;
   totalFee: number;
+  totalFeeBdt?: number;
   discountAmount: number;
+  discountAmountBdt?: number;
   discountReason?: string;
   netFee: number;
+  netFeeBdt?: number;
   amountPaid: number;
+  amountPaidBdt?: number;
   amountRemaining: number;
+  amountRemainingBdt?: number;
+  paymentCurrency?: "BDT" | "EUR";
+  exchangeRate?: number; // BDT per 1 EUR (e.g. 142)
+  paymentGateway?: string;
+  shareMode?: "proportional" | "full-fee" | "custom";
+  teacherSharePercent?: number;
+  coordinatorSharePercent?: number;
+  teacherShareEur?: number;
+  teacherShareBdt?: number;
+  coordinatorShareEur?: number;
+  coordinatorShareBdt?: number;
+  sccgShareEur?: number;
+  sccgShareBdt?: number;
   paymentStatus: "unpaid" | "partial" | "paid" | "refunded" | "pending";
   enrolledAt: string;
   status: SchoolStudentStatus;

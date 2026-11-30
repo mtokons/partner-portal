@@ -7,6 +7,7 @@
 
 import { getAdminFirestore } from "./firebase-admin";
 import { generateSccgId, generateCardNumber, generateVerificationCode } from "./sccg-id";
+import { DEFAULT_EUR_TO_BDT_RATE, summarizeBatchFinancials } from "./school-finance";
 import * as admin from "firebase-admin";
 import type {
   Employee, EmployeeDocument, OnboardingTask,
@@ -266,14 +267,33 @@ export async function getSchoolEnrollmentById(id: string): Promise<SchoolEnrollm
 }
 
 export async function createSchoolEnrollment(
-  data: Omit<SchoolEnrollment, "id" | "sccgId" | "amountPaid" | "amountRemaining" | "createdAt" | "updatedAt">
+  data: Omit<SchoolEnrollment, "id" | "sccgId" | "amountPaid" | "amountRemaining" | "createdAt" | "updatedAt"> & {
+    amountPaid?: number;
+    amountRemaining?: number;
+  }
 ): Promise<SchoolEnrollment> {
   const sccgId = await generateSccgId("ENR");
+  const netFee = data.netFee ?? data.totalFee ?? 0;
+  const amountPaid =
+    data.amountPaid !== undefined
+      ? data.amountPaid
+      : data.paymentStatus === "paid"
+      ? netFee
+      : 0;
+  const amountRemaining =
+    data.amountRemaining !== undefined
+      ? data.amountRemaining
+      : Math.max(0, netFee - amountPaid);
+
+  const cleanData = Object.fromEntries(
+    Object.entries(data).filter(([, v]) => v !== undefined)
+  );
+
   const doc = {
-    ...data,
+    ...cleanData,
     sccgId,
-    amountPaid: 0,
-    amountRemaining: data.netFee || data.totalFee || 0,
+    amountPaid,
+    amountRemaining,
     createdAt: now(),
     updatedAt: now(),
   };
@@ -331,7 +351,10 @@ export async function assignBatchToEnrollment(enrollmentId: string, batchId: str
 }
 
 export async function updateSchoolEnrollment(id: string, data: Partial<SchoolEnrollment>): Promise<void> {
-  await db().collection("schoolEnrollments").doc(id).update({ ...data, updatedAt: now() });
+  const cleanData = Object.fromEntries(
+    Object.entries(data).filter(([, v]) => v !== undefined)
+  );
+  await db().collection("schoolEnrollments").doc(id).update({ ...cleanData, updatedAt: now() });
 }
 
 export async function deleteSchoolEnrollment(id: string): Promise<void> {
@@ -673,20 +696,63 @@ export async function fillBatchFromWaitingList(batchId: string): Promise<{ added
   return { addedCount: candidatesToAssign.length, assignedStudents };
 }
 
+export async function syncBatchFinancials(
+  batchId: string,
+  fallbackRate = DEFAULT_EUR_TO_BDT_RATE
+): Promise<void> {
+  if (!batchId || batchId === "waiting-list" || batchId === "pending") return;
+  const batch = await getSchoolBatchById(batchId);
+  if (!batch) return;
+
+  const [course, enrollments] = await Promise.all([
+    batch.courseId ? getSchoolCourseById(batch.courseId).catch(() => null) : Promise.resolve(null),
+    getSchoolEnrollments({ batchId }).catch(() => []),
+  ]);
+
+  const summary = summarizeBatchFinancials(enrollments, batch, course, fallbackRate);
+  await updateSchoolBatch(batchId, {
+    enrolledStudents: summary.enrolledCount,
+    totalRevenueEur: summary.agreedNetEur,
+    grossRevenueBdt: summary.collectedBdt,
+    teacherPayableBdt: summary.teacherShareBdt,
+    coordinatorPayableBdt: summary.coordinatorShareBdt,
+  });
+}
+
 export async function creditBatchWallets(batchId: string): Promise<{ teacherCredit: number; coordinatorCredit: number; sccgCredit: number }> {
   const batch = await getSchoolBatchById(batchId);
   if (!batch) throw new Error("Batch not found");
 
-  const enrollments = await getSchoolEnrollments({ batchId });
-  const totalRevenue = enrollments.reduce((sum, e) => sum + (e.netFee || e.totalFee || 0), 0);
+  const [course, enrollments] = await Promise.all([
+    batch.courseId ? getSchoolCourseById(batch.courseId).catch(() => null) : Promise.resolve(null),
+    getSchoolEnrollments({ batchId }),
+  ]);
+
+  const summary = summarizeBatchFinancials(enrollments, batch, course, DEFAULT_EUR_TO_BDT_RATE);
+  await updateSchoolBatch(batchId, {
+    enrolledStudents: summary.enrolledCount,
+    totalRevenueEur: summary.agreedNetEur,
+    grossRevenueBdt: summary.collectedBdt,
+    teacherPayableBdt: summary.teacherShareBdt,
+    coordinatorPayableBdt: summary.coordinatorShareBdt,
+  }).catch(() => {});
 
   const teacherPercent = batch.teacherSharePercent ?? 70;
   const coordinatorPercent = batch.coordinatorSharePercent ?? 5;
-  const sccgPercent = batch.sccgSharePercent ?? 25;
 
-  const teacherAmount = Math.round((totalRevenue * teacherPercent) / 100);
-  const coordinatorAmount = Math.round((totalRevenue * coordinatorPercent) / 100);
-  const sccgAmount = totalRevenue - teacherAmount - coordinatorAmount;
+  // Use actual collected student shares (adjusted if client paid less / discounted)
+  const totalRevenue = summary.collectedEur > 0 ? summary.collectedEur : summary.agreedNetEur;
+  const teacherAmount =
+    summary.collectedEur > 0
+      ? Math.round(summary.teacherShareEur * 100) / 100
+      : Math.round((totalRevenue * teacherPercent) / 100);
+  const coordinatorAmount =
+    summary.collectedEur > 0
+      ? Math.round(summary.coordinatorShareEur * 100) / 100
+      : batch.coordinatorId
+      ? Math.round((totalRevenue * coordinatorPercent) / 100)
+      : 0;
+  const sccgAmount = Math.round((totalRevenue - teacherAmount - coordinatorAmount) * 100) / 100;
 
   // Credit Teacher wallet
   if (batch.teacherId) {
@@ -712,12 +778,12 @@ export async function creditBatchWallets(batchId: string): Promise<{ teacherCred
       earningAmount: teacherAmount,
       currency: "EUR",
       status: "eligible",
-      notes: `Batch completed revenue share (70%)`,
+      notes: `Batch completed revenue share (${teacherPercent}% — ৳${summary.teacherShareBdt.toLocaleString()} BDT)`,
     });
   }
 
   // Credit Coordinator wallet if assigned
-  if (batch.coordinatorId) {
+  if (batch.coordinatorId && coordinatorAmount > 0) {
     const coordDoc = await db().collection("schoolTeachers").doc(batch.coordinatorId).get();
     if (coordDoc.exists) {
       await db().collection("schoolTeachers").doc(batch.coordinatorId).update({
@@ -725,6 +791,23 @@ export async function creditBatchWallets(batchId: string): Promise<{ teacherCred
         updatedAt: now(),
       });
     }
+
+    await createTeacherEarning({
+      teacherId: batch.coordinatorId,
+      teacherName: batch.coordinatorName || (coordDoc.exists ? (coordDoc.data()?.name || "Coordinator") : "Coordinator"),
+      teacherEmail: coordDoc.exists ? (coordDoc.data()?.email || "") : "",
+      batchId: batch.id,
+      batchCode: batch.batchCode,
+      courseName: batch.courseName,
+      enrollmentId: `${batch.id}_coord`,
+      studentName: `Batch ${batch.batchCode} Coordinator (${enrollments.length} students)`,
+      grossAmount: totalRevenue,
+      revenueSharePercent: coordinatorPercent,
+      earningAmount: coordinatorAmount,
+      currency: "EUR",
+      status: "eligible",
+      notes: `Batch completed coordinator share (${coordinatorPercent}% — ৳${summary.coordinatorShareBdt.toLocaleString()} BDT)`,
+    });
   }
 
   return { teacherCredit: teacherAmount, coordinatorCredit: coordinatorAmount, sccgCredit: sccgAmount };

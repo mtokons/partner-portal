@@ -36,6 +36,7 @@ export async function fetchReferralAdminDataAction() {
 }
 
 export async function createPromoterWithCodeAction(input: {
+  codeKind?: "referral" | "promo";
   promoterName: string;
   promoterEmail: string;
   promoterPhone?: string;
@@ -53,6 +54,41 @@ export async function createPromoterWithCodeAction(input: {
   expiresAt?: string | null;
 }) {
   const user = await requireSccgAccess();
+
+  // SCCG promotion: a plain discount code with no promoter and no commission.
+  if (input.codeKind === "promo") {
+    if (!input.code) return { success: false, error: "Promotion code is required." };
+    const codeRecord = await createPromoterCode({
+      code: input.code,
+      promoterId: "SCCG-PROMOTIONS",
+      promoterName: "SCCG Promotion",
+      promoterEmail: "",
+      campaignName: input.campaignName || "SCCG Promotion",
+      productScope: input.productScope || "ALL",
+      commissionType: "percentage",
+      commissionRate: 0,
+      buyerDiscountType: input.buyerDiscountType,
+      buyerDiscountValue: Number(input.buyerDiscountValue) || 0,
+      maxUses: input.maxUses ?? null,
+      expiresAt: input.expiresAt ?? null,
+      createdByEmail: user.email,
+      codeKind: "promo",
+      codeOrigin: "admin",
+      rejectIfExists: true,
+    });
+    await writeAuditLog({
+      action: "referral.code.create",
+      actorId: user.id,
+      actorEmail: user.email,
+      targetId: codeRecord.id,
+      targetType: "promoter_code",
+      metadata: { code: codeRecord.code, codeKind: "promo", discount: codeRecord.buyerDiscountValue },
+    });
+    revalidatePath("/sccg/referrals");
+    revalidatePath("/admin/referrals");
+    revalidatePath("/admin/promo-codes");
+    return { success: true, profile: null, codeRecord };
+  }
 
   if (!input.promoterEmail || !input.promoterName || !input.code) {
     return { success: false, error: "Promoter name, email, and promo code are required." };
@@ -132,9 +168,10 @@ export async function manualRecordConversionAction(input: {
   autoApproveCommission?: boolean;
 }) {
   const user = await requireSccgAccess();
+  const { autoApproveCommission, ...rest } = input;
   const conversion = await recordPromoterConversion({
-    ...input,
-    autoApprove: input.autoApproveCommission ?? true,
+    ...rest,
+    status: autoApproveCommission === false ? "pending" : "approved",
   });
 
   if (!conversion) {
@@ -243,6 +280,7 @@ export async function updatePromoterAction(
     defaultCommissionType?: CommissionRewardType;
     defaultCommissionRate?: number;
     buyerDiscountPct?: number;
+    commissionAllocationPct?: number;
     payoutMethod?: PromoterPayoutMethod;
     payoutAccountDetails?: string;
     active?: boolean;

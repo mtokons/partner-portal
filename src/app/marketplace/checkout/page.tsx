@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import type { CartItem, SessionUser, CoinWallet } from "@/types";
-import { createDirectOrderAction, getNextOrderNumberAction, checkCustomerEmailAction, validateGiftCardForCheckoutAction, validatePromoCodeForCheckoutAction } from "../actions";
+import { createDirectOrderAction, getNextOrderNumberAction, checkCustomerEmailAction, validateGiftCardForCheckoutAction, quoteCheckoutCodesAction } from "../actions";
+import { computeStackedPricing, type PricingDiscountType } from "@/lib/referral-pricing";
 import { Gift, X, Sparkles } from "lucide-react";
 import { fetchWalletsForCurrentUser } from "@/app/(shared)/wallets/actions";
 import { 
@@ -32,17 +33,60 @@ export default function CheckoutPage() {
   const [giftCardError, setGiftCardError] = useState<string | null>(null);
   const [appliedGiftCard, setAppliedGiftCard] = useState<{ cardNumber: string; pin: string; balance: number } | null>(null);
 
-  // Promo / Referral Code state
+  // Referral code state (owned by a partner/referee; applied after the promo code)
   const [promoCodeInput, setPromoCodeInput] = useState("");
   const [promoChecking, setPromoChecking] = useState(false);
   const [promoError, setPromoError] = useState<string | null>(null);
   const [appliedPromo, setAppliedPromo] = useState<{
     code: string;
     promoterName: string;
-    buyerDiscountEur: number;
-    promoterCommissionEur: number;
-    promoterCommissionBdt: number;
+    discountType: PricingDiscountType;
+    discountValue: number;
   } | null>(null);
+
+  // Promo code state (SCCG campaign discount; applied to the original price first)
+  const [couponInput, setCouponInput] = useState("");
+  const [couponChecking, setCouponChecking] = useState(false);
+  const [couponError, setCouponError] = useState<string | null>(null);
+  const [appliedCoupon, setAppliedCoupon] = useState<{
+    code: string;
+    campaignName: string;
+    discountType: PricingDiscountType;
+    discountValue: number;
+  } | null>(null);
+
+  const cartSubtotalForCodes = () =>
+    cart.reduce((s, i) => s + (i.product.retailPriceEur || i.effectivePrice || 0) * i.quantity, 0);
+
+  async function handleApplyCoupon(codeOverride?: string) {
+    const codeToTest = (codeOverride ?? couponInput).trim().toUpperCase();
+    if (!codeToTest) return;
+    setCouponError(null);
+    setCouponChecking(true);
+    try {
+      const res = await quoteCheckoutCodesAction({
+        subtotalEur: cartSubtotalForCodes() || 500,
+        promoCode: codeToTest,
+        productId: cart[0]?.product.id,
+        buyerEmail: customerEmail || undefined,
+      });
+      if (res.promo?.valid) {
+        setAppliedCoupon({
+          code: res.promo.code,
+          campaignName: res.promo.campaignName,
+          discountType: res.promo.discountType as PricingDiscountType,
+          discountValue: res.promo.discountValue,
+        });
+        setCouponInput(res.promo.code);
+      } else {
+        setCouponError(res.promo?.error || "Invalid promo code.");
+      }
+    } catch {
+      setCouponError("Could not validate promo code.");
+    } finally {
+      setCouponChecking(false);
+    }
+  }
 
   async function handleApplyPromoCode(codeOverride?: string) {
     const codeToTest = (codeOverride ?? promoCodeInput).trim().toUpperCase();
@@ -50,32 +94,28 @@ export default function CheckoutPage() {
     setPromoError(null);
     setPromoChecking(true);
     try {
-      const subtotalEur = cart.reduce(
-        (s, i) => s + (i.product.retailPriceEur || i.effectivePrice || 0) * i.quantity,
-        0
-      );
-      const res = await validatePromoCodeForCheckoutAction(
-        codeToTest,
-        subtotalEur || 500,
-        cart[0]?.product.id
-      );
-      if (res.valid) {
+      const res = await quoteCheckoutCodesAction({
+        subtotalEur: cartSubtotalForCodes() || 500,
+        referralCode: codeToTest,
+        productId: cart[0]?.product.id,
+        buyerEmail: customerEmail || undefined,
+      });
+      if (res.referral?.valid) {
         setAppliedPromo({
-          code: res.code,
-          promoterName: res.promoterName,
-          buyerDiscountEur: res.buyerDiscountEur,
-          promoterCommissionEur: res.promoterCommissionEur,
-          promoterCommissionBdt: res.promoterCommissionBdt,
+          code: res.referral.code,
+          promoterName: res.referral.promoterName,
+          discountType: res.referral.discountType as PricingDiscountType,
+          discountValue: res.referral.discountValue,
         });
-        setPromoCodeInput(res.code);
+        setPromoCodeInput(res.referral.code);
         if (typeof window !== "undefined") {
-          localStorage.setItem("sccg_referral_code", res.code);
+          localStorage.setItem("sccg_referral_code", res.referral.code);
         }
       } else {
-        setPromoError(res.error || "Invalid promo or referral code.");
+        setPromoError(res.referral?.error || "Invalid referral code.");
       }
     } catch {
-      setPromoError("Could not validate promo code.");
+      setPromoError("Could not validate referral code.");
     } finally {
       setPromoChecking(false);
     }
@@ -312,17 +352,25 @@ export default function CheckoutPage() {
     };
   }, []);
 
-  // Auto-detect ?ref=CODE or stored referral code
+  // Auto-detect ?ref=CODE (referral) / ?promo=CODE (promo) or a stored referral code
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
-    const refParam = params.get("ref") || params.get("promo") || params.get("code") || localStorage.getItem("sccg_referral_code");
+    const refParam = params.get("ref") || params.get("code") || localStorage.getItem("sccg_referral_code");
     if (refParam && !appliedPromo) {
       const cleanRef = refParam.trim().toUpperCase();
       setPromoCodeInput(cleanRef);
       localStorage.setItem("sccg_referral_code", cleanRef);
       if (cart.length > 0) {
         handleApplyPromoCode(cleanRef);
+      }
+    }
+    const promoParam = params.get("promo");
+    if (promoParam && !appliedCoupon) {
+      const cleanPromo = promoParam.trim().toUpperCase();
+      setCouponInput(cleanPromo);
+      if (cart.length > 0) {
+        handleApplyCoupon(cleanPromo);
       }
     }
   }, [cart.length]);
@@ -450,8 +498,18 @@ export default function CheckoutPage() {
   const perInstallmentEur = milestoneAmountsEur[0] || (installmentCount > 0 ? Math.round(remainingEur / installmentCount) : 0);
   const perInstallmentBdt = milestoneAmountsBdt[0] || (installmentCount > 0 ? Math.round(remainingBdt / installmentCount) : 0);
 
-  // Dynamic payable now according to selected plan
-  const promoDiscountEur = appliedPromo ? Math.min(appliedPromo.buyerDiscountEur, cartTotalEur) : 0;
+  // Dynamic payable now according to selected plan.
+  // Promo code applies to the original price, then the referral code applies to the discounted price.
+  const stackedCodes = computeStackedPricing({
+    subtotalEur: cartTotalEur,
+    promo: appliedCoupon ? { discountType: appliedCoupon.discountType, discountValue: appliedCoupon.discountValue } : null,
+    referral: appliedPromo
+      ? { discountType: appliedPromo.discountType, discountValue: appliedPromo.discountValue, commissionType: "percentage", commissionRate: 0 }
+      : null,
+  });
+  const couponDiscountEur = stackedCodes.promoDiscountEur;
+  const referralDiscountEur = stackedCodes.referralDiscountEur;
+  const promoDiscountEur = Math.min(cartTotalEur, couponDiscountEur + referralDiscountEur);
   const afterPromoTotalEur = Math.max(0, cartTotalEur - promoDiscountEur);
   const giftCardDiscountEur = appliedGiftCard ? Math.min(appliedGiftCard.balance, afterPromoTotalEur) : 0;
   const payableNowEur = Math.max(
@@ -549,7 +607,8 @@ export default function CheckoutPage() {
         allowExistingAccount: continueWithExisting || allowExistingAccount,
         giftCardCode: appliedGiftCard?.cardNumber,
         giftCardPin: appliedGiftCard?.pin,
-        promoCode: appliedPromo?.code,
+        promoCode: appliedCoupon?.code,
+        referralCode: appliedPromo?.code,
         notes: `Marketplace Booking | Country: ${country.trim()} | Contact: ${customerPhone || "N/A"}${paymentTiming === "later" ? " | Payment Option: Pay Later (Client will be contacted by representative)" : " | Payment Option: Pay Now"}`,
       });
 
@@ -1734,26 +1793,24 @@ export default function CheckoutPage() {
                   </Badge>
                 </div>
 
-                {/* Promoter / Referral Code */}
-                <div className="mt-3 p-3 rounded-2xl border border-indigo-200 bg-indigo-50/60 space-y-2">
-                  <p className="text-[11px] font-black text-indigo-900 uppercase tracking-wider flex items-center gap-1.5">
-                    <Sparkles className="h-3.5 w-3.5 text-indigo-600" /> Promoter / Referral Code
+                {/* Promo Code (applied first, on the original price) */}
+                <div className="mt-3 p-3 rounded-2xl border border-amber-200 bg-amber-50/60 space-y-2">
+                  <p className="text-[11px] font-black text-amber-900 uppercase tracking-wider flex items-center gap-1.5">
+                    <TagIcon className="h-3.5 w-3.5 text-amber-600" /> Promo Code
                   </p>
-                  {appliedPromo ? (
-                    <div className="flex items-center justify-between gap-2 bg-white p-2 rounded-xl border border-indigo-200">
+                  {appliedCoupon ? (
+                    <div className="flex items-center justify-between gap-2 bg-white p-2 rounded-xl border border-amber-200">
                       <div>
-                        <p className="font-mono text-xs font-black text-indigo-700">{appliedPromo.code}</p>
+                        <p className="font-mono text-xs font-black text-amber-700">{appliedCoupon.code}</p>
                         <p className="text-[10px] text-slate-600">
-                          Promoter: <strong>{appliedPromo.promoterName}</strong>
-                          {promoDiscountEur > 0 ? ` · Discount: -€${promoDiscountEur.toLocaleString()}` : " · Commission linked"}
+                          {appliedCoupon.campaignName || "SCCG Promotion"} · -€{couponDiscountEur.toLocaleString()} off the original price
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={() => {
-                          setAppliedPromo(null);
-                          setPromoCodeInput("");
-                          localStorage.removeItem("sccg_referral_code");
+                          setAppliedCoupon(null);
+                          setCouponInput("");
                         }}
                         className="text-slate-500 hover:text-rose-600"
                         title="Remove promo code"
@@ -1765,9 +1822,62 @@ export default function CheckoutPage() {
                     <>
                       <div className="flex gap-2">
                         <Input
+                          value={couponInput}
+                          onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                          placeholder="SCCG promotion code"
+                          className="h-8 text-xs bg-white font-mono uppercase"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={couponChecking || !couponInput.trim()}
+                          onClick={() => handleApplyCoupon()}
+                          className="h-8 px-3 text-xs bg-amber-600 hover:bg-amber-700 text-white shrink-0"
+                        >
+                          {couponChecking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Apply"}
+                        </Button>
+                      </div>
+                      {couponError && <p className="text-[10px] text-rose-600 font-semibold">{couponError}</p>}
+                    </>
+                  )}
+                </div>
+
+                {/* Referral Code (applied after the promo code, on the discounted price) */}
+                <div className="mt-3 p-3 rounded-2xl border border-indigo-200 bg-indigo-50/60 space-y-2">
+                  <p className="text-[11px] font-black text-indigo-900 uppercase tracking-wider flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-indigo-600" /> Referral Code
+                  </p>
+                  {appliedPromo ? (
+                    <div className="flex items-center justify-between gap-2 bg-white p-2 rounded-xl border border-indigo-200">
+                      <div>
+                        <p className="font-mono text-xs font-black text-indigo-700">{appliedPromo.code}</p>
+                        <p className="text-[10px] text-slate-600">
+                          Referred by <strong>{appliedPromo.promoterName}</strong>
+                          {referralDiscountEur > 0
+                            ? ` · -€${referralDiscountEur.toLocaleString()}${appliedCoupon ? " after promo" : ""}`
+                            : " · Referral linked"}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAppliedPromo(null);
+                          setPromoCodeInput("");
+                          localStorage.removeItem("sccg_referral_code");
+                        }}
+                        className="text-slate-500 hover:text-rose-600"
+                        title="Remove referral code"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex gap-2">
+                        <Input
                           value={promoCodeInput}
                           onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
-                          placeholder="e.g. SCCG-VIP10 or PROMO..."
+                          placeholder="Code from your partner / referrer"
                           className="h-8 text-xs bg-white font-mono uppercase"
                         />
                         <Button
@@ -1777,13 +1887,38 @@ export default function CheckoutPage() {
                           onClick={() => handleApplyPromoCode()}
                           className="h-8 px-3 text-xs bg-indigo-600 hover:bg-indigo-700 text-white shrink-0"
                         >
-                          {promoChecking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Apply Code"}
+                          {promoChecking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Apply"}
                         </Button>
                       </div>
                       {promoError && <p className="text-[10px] text-rose-600 font-semibold">{promoError}</p>}
                     </>
                   )}
                 </div>
+
+                {promoDiscountEur > 0 && (
+                  <div className="mt-2 rounded-xl bg-white/80 border border-slate-200 p-2.5 space-y-1">
+                    <div className="flex justify-between text-slate-600">
+                      <span>Original price</span>
+                      <span className="font-semibold">€{cartTotalEur.toLocaleString()}</span>
+                    </div>
+                    {couponDiscountEur > 0 && (
+                      <div className="flex justify-between text-amber-700">
+                        <span>Promo {appliedCoupon?.code}</span>
+                        <span className="font-semibold">-€{couponDiscountEur.toLocaleString()}</span>
+                      </div>
+                    )}
+                    {referralDiscountEur > 0 && (
+                      <div className="flex justify-between text-indigo-700">
+                        <span>Referral {appliedPromo?.code}</span>
+                        <span className="font-semibold">-€{referralDiscountEur.toLocaleString()}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between border-t pt-1 font-black text-slate-900">
+                      <span>Price after codes</span>
+                      <span>€{stackedCodes.totalAfterDiscountsEur.toLocaleString()}</span>
+                    </div>
+                  </div>
+                )}
 
                 {/* Gift Card */}
                 <div className="mt-3 p-3 rounded-2xl border border-emerald-200 bg-emerald-50/60 space-y-2">

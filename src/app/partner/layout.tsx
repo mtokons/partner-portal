@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { getEffectiveUser } from "@/lib/effective-user";
 import { getMenuOverridesForUser } from "@/lib/menu-overrides";
 import { getInstallments, getInvoices, getPartnerByEmail } from "@/lib/sharepoint";
+import { getOrProvisionPartner } from "@/lib/partner-account";
 import ConsoleShell from "@/components/layout/ConsoleShell";
 import NotificationsLiveBridge from "@/components/providers/NotificationsLiveBridge";
 import ImpersonationBannerServer from "@/components/layout/ImpersonationBannerServer";
@@ -31,18 +32,14 @@ export default async function PartnerLayout({ children }: { children: React.Reac
     ["partner", "partner-individual", "partner-institutional"].includes(r.toLowerCase())
   );
 
-  // Resolve partnerId: session value, else look up by the effective user's email.
-  // Impersonated partner targets have no session partnerId, so resolve via email.
+  // Resolve partnerId: session value, else the effective user's partner record.
+  // There is no approval step — partner accounts without a record get one provisioned here.
   let effectivePartnerId = user.partnerId;
   if (!effectivePartnerId && user.email) {
-    const p = await getPartnerByEmail(user.email);
+    const p = isPartner && !isAdmin && !user.isImpersonating
+      ? await getOrProvisionPartner({ email: user.email, name: user.name, company: user.company })
+      : await getPartnerByEmail(user.email);
     effectivePartnerId = p?.id || "";
-  }
-
-  // Approval gate: only unapproved partners (with partner role) go to pending page.
-  // Non-partners (admins, customers, students, experts) or impersonating admins skip this.
-  if (isPartner && !effectivePartnerId && !isAdmin && !user.isImpersonating) {
-    redirect("/partner-pending");
   }
 
   const [installments, invoices, spInfo, partnerData] = await Promise.all([

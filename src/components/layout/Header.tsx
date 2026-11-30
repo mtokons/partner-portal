@@ -2,7 +2,7 @@
 
 import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
-import { Bell, LogOut, Search, ChevronDown, Settings, Menu, ChevronRight, User, Database, ExternalLink } from "lucide-react";
+import { Bell, LogOut, Search, ChevronDown, Settings, Menu, ChevronRight, User, Database, ExternalLink, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -347,6 +347,14 @@ export default function Header({
               >
                 <User className="h-4 w-4 text-muted-foreground" />
                 My Profile
+              </Link>
+              <Link
+                href="/account/password"
+                onClick={() => setUserMenuOpen(false)}
+                className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm text-foreground hover:bg-muted/60 transition-colors"
+              >
+                <KeyRound className="h-4 w-4 text-muted-foreground" />
+                Change Password
               </Link>
               <button
                 onClick={async () => {

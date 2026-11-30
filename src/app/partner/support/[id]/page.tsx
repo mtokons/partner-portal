@@ -1,4 +1,5 @@
 import { redirect, notFound } from "next/navigation";
+import { requirePartnerProfile } from "@/lib/partner-account";
 import { getEffectiveSession } from "@/lib/effective-user";
 import type { SessionUser } from "@/types";
 import { getPartnerByEmail, getHelpdeskTickets, getHelpdeskMessages } from "@/lib/sharepoint";
@@ -22,8 +23,7 @@ export default async function TicketThreadPage({
 
   let partnerId: string | undefined;
   if (!isAdmin) {
-    const partner = await getPartnerByEmail(user.email!);
-    if (!partner) redirect("/partner-pending");
+    const partner = await requirePartnerProfile(user);
     partnerId = partner.id;
   }
 

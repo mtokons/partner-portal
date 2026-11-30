@@ -28,7 +28,7 @@ export async function firebaseAuthAction(idToken: string) {
       const message = cause?.message || err.message || "Authentication failed";
       // Filter out generic "CallbackRouteError" messages
       const userMessage = message.includes("CallbackRouteError") || message.includes("CredentialsSignin")
-        ? cause?.message || "Authentication failed. Your account may be pending approval."
+        ? cause?.message || "Authentication failed. Please check your credentials."
         : message;
       return { success: false, error: userMessage };
     }
@@ -55,7 +55,7 @@ export async function registerAction(name: string, email: string, password: stri
         status: "active",
         partnerType: "individual",
         commissionTier: "standard",
-        onboardingStatus: "application",
+        onboardingStatus: "approved",
       });
     } else {
       await createCustomer({ name, email, passwordHash, company, partnerId: "", status: "active" });
@@ -66,6 +66,8 @@ export async function registerAction(name: string, email: string, password: stri
     const portal = role === "customer" ? "customer" : undefined;
     const credentials: Record<string, string> = { email, password };
     if (portal) credentials.portal = portal;
+    const { ensureDefaultReferralAccount } = await import("@/lib/referral-system");
+    await ensureDefaultReferralAccount({ email, name, role });
     await signIn("credentials", { ...credentials, redirect: false });
     return { success: true };
   } catch (err) {

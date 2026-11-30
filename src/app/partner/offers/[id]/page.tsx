@@ -1,4 +1,5 @@
 import { redirect, notFound } from "next/navigation";
+import { requirePartnerProfile } from "@/lib/partner-account";
 import { getEffectiveSession } from "@/lib/effective-user";
 import type { SessionUser } from "@/types";
 import { getSalesOfferById, getSalesOfferItems, getPartnerByEmail, getProducts } from "@/lib/sharepoint";
@@ -23,17 +24,17 @@ export default async function PartnerOfferDetailPage({ params }: { params: Promi
   if (!session?.user) redirect("/login");
 
   const user = session.user as SessionUser;
-  if (!user.partnerId) redirect("/partner-pending");
 
   const [offer, items, partner, allProducts] = await Promise.all([
     getSalesOfferById(id),
     getSalesOfferItems(id),
-    getPartnerByEmail(user.email!),
+    requirePartnerProfile(user),
     getProducts(),
   ]);
 
+  const partnerId = user.partnerId || partner.id;
   if (!offer) notFound();
-  if (offer.partnerId !== user.partnerId && user.role !== "admin") notFound();
+  if (offer.partnerId !== partnerId && user.role !== "admin") notFound();
 
   const secCur = partner?.preferredCurrency || "BDT";
   const rate = secCur !== "EUR" ? await getEurToRate(secCur) : 1;

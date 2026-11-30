@@ -1005,3 +1005,18 @@
 .animate-pulse-glow {
   animation: pulseGlow 4s ease-in-out infinite;
 }
+
+/* SCCG holographic partner card */
+@keyframes sccg-holo-sweep {
+  0% { transform: translateX(-120%) skewX(-18deg); }
+  55%, 100% { transform: translateX(220%) skewX(-18deg); }
+}
+@keyframes sccg-holo-hue {
+  0% { filter: hue-rotate(0deg) saturate(1.15); }
+  100% { filter: hue-rotate(360deg) saturate(1.15); }
+}
+.sccg-holo-sweep { animation: sccg-holo-sweep 5.5s ease-in-out infinite; }
+.sccg-holo-hue { animation: sccg-holo-hue 14s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .sccg-holo-sweep, .sccg-holo-hue { animation: none; }
+}

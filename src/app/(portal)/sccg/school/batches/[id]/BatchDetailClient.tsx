@@ -1,32 +1,20 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
-  Award,
   Calendar,
   CheckCircle2,
   Clock,
   Euro,
-  GraduationCap,
-  Hourglass,
-  Layers,
   Play,
   Plus,
   Sparkles,
-  TrendingUp,
-  UserCheck,
   Users,
-  AlertCircle,
   Check,
-  X,
-  CreditCard,
   Edit,
-  Search,
-  ChevronDown,
-  Mail,
-  Phone,
+  SlidersHorizontal,
   Trash2,
 } from "lucide-react";
 import type {
@@ -39,23 +27,21 @@ import type {
 import {
   deleteEnrollmentAction,
   fillBatchFromWaitingListAction,
-  registerStudentAction,
   updateBatchAction,
   updateBatchStatusAction,
   updateEnrollmentPaymentStatusAction,
   updateEnrollmentTimelineAction,
 } from "../../actions";
+import StudentPaymentEnrollmentModal, {
+  type ExistingClientOption,
+} from "@/components/school/StudentPaymentEnrollmentModal";
+import {
+  DEFAULT_EUR_TO_BDT_RATE,
+  resolveEnrollmentFinancials,
+  summarizeBatchFinancials,
+} from "@/lib/school-finance";
 
-export interface ExistingClientOption {
-  id: string;
-  candidateId?: string;
-  name: string;
-  email: string;
-  phone?: string;
-  source: "Candidate" | "Client" | "User";
-  details?: string;
-  paymentStatus?: "paid" | "pending";
-}
+export type { ExistingClientOption };
 
 interface BatchDetailClientProps {
   batch: SchoolBatch;
@@ -66,6 +52,7 @@ interface BatchDetailClientProps {
   coordinator: SchoolTeacher | null;
   existingClients?: ExistingClientOption[];
   teachers?: SchoolTeacher[];
+  exchangeRate?: number;
 }
 
 export default function BatchDetailClient({
@@ -77,88 +64,53 @@ export default function BatchDetailClient({
   coordinator,
   existingClients = [],
   teachers = [],
+  exchangeRate = DEFAULT_EUR_TO_BDT_RATE,
 }: BatchDetailClientProps) {
   const [enrollments, setEnrollments] = useState(initialEnrollments);
   const [batchState, setBatchState] = useState(batch);
   const [showAddStudentModal, setShowAddStudentModal] = useState(false);
   const [showEditBatchModal, setShowEditBatchModal] = useState(false);
   const [editingEnrollment, setEditingEnrollment] = useState<SchoolEnrollment | null>(null);
+  const [adjustingPaymentEnrollment, setAdjustingPaymentEnrollment] = useState<SchoolEnrollment | null>(null);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
-  // Searchable Client state for Add Student modal
-  const [clientSearch, setClientSearch] = useState("");
-  const [selectedClient, setSelectedClient] = useState<ExistingClientOption | null>(null);
-  const [formStudentName, setFormStudentName] = useState("");
-  const [formStudentEmail, setFormStudentEmail] = useState("");
-  const [formMobileNumber, setFormMobileNumber] = useState("");
-  const [formPaymentStatus, setFormPaymentStatus] = useState<"paid" | "pending">("pending");
-  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
-
   const openAddStudentModal = () => {
-    setClientSearch("");
-    setSelectedClient(null);
-    setFormStudentName("");
-    setFormStudentEmail("");
-    setFormMobileNumber("");
-    setFormPaymentStatus("pending");
-    setIsDropdownOpen(false);
     setShowAddStudentModal(true);
   };
 
-  const handleSelectClient = (client: ExistingClientOption) => {
-    setSelectedClient(client);
-    setFormStudentName(client.name);
-    setFormStudentEmail(client.email);
-    setFormMobileNumber(client.phone || "");
-    setFormPaymentStatus(client.paymentStatus || "pending");
-    setIsDropdownOpen(false);
-  };
-
-  const handleClearSelectedClient = () => {
-    setSelectedClient(null);
-    setFormStudentName("");
-    setFormStudentEmail("");
-    setFormMobileNumber("");
-    setFormPaymentStatus("pending");
-    setClientSearch("");
-  };
-
-  const filteredClients = (existingClients || []).filter((c) => {
-    if (!clientSearch.trim()) return true;
-    const term = clientSearch.toLowerCase();
-    return (
-      (c.name || "").toLowerCase().includes(term) ||
-      (c.email || "").toLowerCase().includes(term) ||
-      (c.phone || "").toLowerCase().includes(term) ||
-      (c.details || "").toLowerCase().includes(term)
-    );
-  });
-
-  // Financial calculations based on course / service product price
+  // Financial calculations based on course / service product price + individual BDT/EUR student adjustments
   const courseFee = batchState.courseFeeEur || course?.courseFee || 500;
+  const liveRate = Number(exchangeRate) > 0 ? Number(exchangeRate) : DEFAULT_EUR_TO_BDT_RATE;
+  const courseFeeBdt = Math.round(courseFee * liveRate);
   const maxCapacity = batchState.maxStudents || 20;
   const enrolledCount = enrollments.length;
   const availableSlots = Math.max(0, maxCapacity - enrolledCount);
 
-  // Dynamically resolve student fee based on batch/course product price
-  const getEnrollmentFee = (e: SchoolEnrollment) => {
-    if (e.netFee && e.netFee !== 500) return e.netFee;
-    if (courseFee) return courseFee;
-    return e.netFee || e.totalFee || courseFee;
-  };
+  const batchFinancials = useMemo(
+    () => summarizeBatchFinancials(enrollments, batchState, course, liveRate),
+    [enrollments, batchState, course, liveRate]
+  );
 
-  const totalCollected = enrollments
-    .filter((e) => e.paymentStatus === "paid")
-    .reduce((sum, e) => sum + getEnrollmentFee(e), 0);
+  // Projected shares if all enrolled students pay their agreed fee
+  const projectedFinancials = useMemo(() => {
+    const simulatedPaid = enrollments.map((e) => {
+      const f = resolveEnrollmentFinancials(e, batchState, course, liveRate);
+      return {
+        ...e,
+        paymentStatus: "paid" as const,
+        amountPaid: f.netFeeEur,
+        amountPaidBdt: f.netFeeBdt,
+      };
+    });
+    return summarizeBatchFinancials(simulatedPaid, batchState, course, liveRate);
+  }, [enrollments, batchState, course, liveRate]);
 
-  const totalExpectedRevenue = enrolledCount * courseFee;
-
-  const teacherPercent = (batchState.teacherSharePercent !== undefined ? batchState.teacherSharePercent : 70) / 100;
-  const coordinatorPercent = (batchState.coordinatorSharePercent !== undefined ? batchState.coordinatorSharePercent : 5) / 100;
-  const teacherShare = Math.round(totalCollected * teacherPercent);
-  const coordinatorShare = Math.round(totalCollected * coordinatorPercent);
-  const sccgShare = totalCollected - teacherShare - coordinatorShare;
+  const teacherPctLabel = batchState.teacherSharePercent ?? 70;
+  const coordPctLabel =
+    batchState.coordinatorSharePercent ??
+    (batchState.coordinatorId || batchState.coordinatorName ? 5 : 0);
+  const sccgPctLabel = Math.max(0, 100 - teacherPctLabel - coordPctLabel);
 
   const getStatusBadge = (status: BatchStatus) => {
     switch (status) {
@@ -315,37 +267,82 @@ export default function BatchDetailClient({
           </div>
         </div>
 
-        {/* ── Auto Revenue Split Breakdown Box ── */}
+        {/* ── Auto Revenue Split Breakdown Box (BDT + EUR with Discount Adjustments) ── */}
         <div className="bg-gradient-to-r from-blue-500/10 via-amber-500/10 to-emerald-500/10 border border-border/80 rounded-2xl p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
             <div>
               <h3 className="font-black text-sm text-foreground flex items-center gap-2">
-                <Euro className="w-4 h-4 text-emerald-600" /> Automated 70/5/25 Batch Financial Split
+                <Euro className="w-4 h-4 text-emerald-600" /> Batch Revenue & Teacher / Coordinator Perfect Share Split ({teacherPctLabel}/{coordPctLabel}/{sccgPctLabel})
               </h3>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Course fee: €{courseFee} per student · Enrolled: {enrolledCount} · Total Collected: €{totalCollected.toLocaleString()}
+                Standard fee: ৳{courseFeeBdt.toLocaleString()} (€{courseFee}) · Collected:{" "}
+                <strong className="text-foreground">৳{batchFinancials.collectedBdt.toLocaleString()}</strong> (€
+                {batchFinancials.collectedEur.toLocaleString()})
+                {batchFinancials.discountedCount > 0 && (
+                  <span className="ml-2 text-amber-700 dark:text-amber-300 font-semibold">
+                    · {batchFinancials.discountedCount} discounted (-৳
+                    {batchFinancials.totalDiscountBdt.toLocaleString()})
+                  </span>
+                )}
               </p>
             </div>
-            <span className="text-xs font-black text-foreground bg-card px-3 py-1 rounded-xl border border-border">
-              Potential: €{totalExpectedRevenue.toLocaleString()} Max
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-black text-foreground bg-card px-3 py-1 rounded-xl border border-border">
+                Agreed Net: ৳{batchFinancials.agreedNetBdt.toLocaleString()} (€{batchFinancials.agreedNetEur.toLocaleString()})
+              </span>
+              {batchFinancials.remainingBdt > 0 && (
+                <span className="text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-500/15 px-3 py-1 rounded-xl border border-amber-500/20">
+                  Due: ৳{batchFinancials.remainingBdt.toLocaleString()} (€{batchFinancials.remainingEur.toLocaleString()})
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="bg-card/80 border border-blue-500/30 p-3.5 rounded-xl">
-              <span className="text-[11px] font-bold text-blue-600 block">👨🏫 Instructor Share (70%)</span>
-              <div className="text-xl font-black text-blue-700 dark:text-blue-300 mt-0.5">€{teacherShare.toLocaleString()}</div>
-              <p className="text-[10px] text-muted-foreground mt-0.5">Credits to {batchState.teacherName}&apos;s wallet</p>
+              <span className="text-[11px] font-bold text-blue-600 block">
+                👨🏫 Instructor Share ({teacherPctLabel}%)
+              </span>
+              <div className="text-xl font-black text-blue-700 dark:text-blue-300 mt-0.5">
+                ৳{batchFinancials.teacherShareBdt.toLocaleString()}{" "}
+                <span className="text-xs font-bold text-muted-foreground">
+                  (€{batchFinancials.teacherShareEur.toLocaleString()})
+                </span>
+              </div>
+              <p className="text-[10px] text-muted-foreground mt-0.5">
+                {batchState.teacherName} · Full agreed potential: ৳
+                {projectedFinancials.teacherShareBdt.toLocaleString()} (€{projectedFinancials.teacherShareEur})
+              </p>
             </div>
             <div className="bg-card/80 border border-amber-500/30 p-3.5 rounded-xl">
-              <span className="text-[11px] font-bold text-amber-600 block">👨💼 Coordinator Share (5%)</span>
-              <div className="text-xl font-black text-amber-700 dark:text-amber-300 mt-0.5">€{coordinatorShare.toLocaleString()}</div>
-              <p className="text-[10px] text-muted-foreground mt-0.5">Credits to Coordinator wallet</p>
+              <span className="text-[11px] font-bold text-amber-600 block">
+                👨💼 Coordinator Share ({coordPctLabel}%)
+              </span>
+              <div className="text-xl font-black text-amber-700 dark:text-amber-300 mt-0.5">
+                ৳{batchFinancials.coordinatorShareBdt.toLocaleString()}{" "}
+                <span className="text-xs font-bold text-muted-foreground">
+                  (€{batchFinancials.coordinatorShareEur.toLocaleString()})
+                </span>
+              </div>
+              <p className="text-[10px] text-muted-foreground mt-0.5">
+                {batchState.coordinatorName || "Coordinator"} · Full agreed potential: ৳
+                {projectedFinancials.coordinatorShareBdt.toLocaleString()} (€{projectedFinancials.coordinatorShareEur})
+              </p>
             </div>
             <div className="bg-card/80 border border-emerald-500/30 p-3.5 rounded-xl">
-              <span className="text-[11px] font-bold text-emerald-600 block">🏢 SCCG Lab Share (25%)</span>
-              <div className="text-xl font-black text-emerald-700 dark:text-emerald-300 mt-0.5">€{sccgShare.toLocaleString()}</div>
-              <p className="text-[10px] text-muted-foreground mt-0.5">Lab infrastructure & operation</p>
+              <span className="text-[11px] font-bold text-emerald-600 block">
+                🏢 SCCG Lab Share ({sccgPctLabel}%)
+              </span>
+              <div className="text-xl font-black text-emerald-700 dark:text-emerald-300 mt-0.5">
+                ৳{batchFinancials.sccgShareBdt.toLocaleString()}{" "}
+                <span className="text-xs font-bold text-muted-foreground">
+                  (€{batchFinancials.sccgShareEur.toLocaleString()})
+                </span>
+              </div>
+              <p className="text-[10px] text-muted-foreground mt-0.5">
+                Adjusted automatically when client pays less · Full agreed: ৳
+                {projectedFinancials.sccgShareBdt.toLocaleString()}
+              </p>
             </div>
           </div>
         </div>
@@ -355,10 +352,21 @@ export default function BatchDetailClient({
       <div className="bg-card border border-border/80 rounded-3xl p-6 shadow-sm space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-black text-foreground">Enrolled Students & Payment Status</h2>
-            <p className="text-xs text-muted-foreground">Track student payments, invoices, and certificate status.</p>
+            <h2 className="text-lg font-black text-foreground">Enrolled Students, BDT Payments & Share Split</h2>
+            <p className="text-xs text-muted-foreground">
+              Track student BDT/EUR payments, less-payment discounts, and exact teacher/coordinator shares per student.
+            </p>
           </div>
-          <span className="text-xs font-bold text-muted-foreground">{enrolledCount} Enrolled</span>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold text-muted-foreground">{enrolledCount} Enrolled</span>
+            <button
+              type="button"
+              onClick={openAddStudentModal}
+              className="px-3 py-1.5 rounded-xl bg-[#0F4C81] hover:bg-[#0D3F6D] text-white text-xs font-bold transition-all flex items-center gap-1"
+            >
+              <Plus className="w-3.5 h-3.5" /> Add Student
+            </button>
+          </div>
         </div>
 
         {enrollments.length === 0 ? (
@@ -366,7 +374,7 @@ export default function BatchDetailClient({
             <Users className="w-8 h-8 text-muted-foreground/40 mx-auto mb-2" />
             <p className="text-xs font-bold text-foreground">No students enrolled in this batch yet</p>
             <p className="text-[11px] text-muted-foreground mt-0.5">
-              Use &quot;Fill From Waiting List&quot; or click &quot;Add Student&quot; to assign students.
+              Use &quot;Fill From Waiting List&quot; or click &quot;Add Student&quot; to assign students directly with BDT/EUR payment &amp; share settings.
             </p>
           </div>
         ) : (
@@ -375,27 +383,57 @@ export default function BatchDetailClient({
               <thead className="bg-muted/50 text-muted-foreground font-bold border-b border-border/60">
                 <tr>
                   <th className="py-3 px-4 rounded-l-xl">Student Name</th>
-                  <th className="py-3 px-4">Contact</th>
                   <th className="py-3 px-4">Zertifikat-Zeitraum</th>
-                  <th className="py-3 px-4">Fee (€)</th>
-                  <th className="py-3 px-4">Payment Status</th>
+                  <th className="py-3 px-4">Client Fee &amp; Paid (BDT / €)</th>
+                  <th className="py-3 px-4">Teacher / Coord Share</th>
+                  <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right rounded-r-xl">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/40 font-medium">
                 {enrollments.map((e) => {
-                  const isPaid = e.paymentStatus === "paid";
-                  const studentTimeline = e.courseTimeline || (batchState.startDate && batchState.endDate ? `${new Date(batchState.startDate).toLocaleDateString("de-DE", { month: "long", year: "numeric" })} — ${new Date(batchState.endDate).toLocaleDateString("de-DE", { month: "long", year: "numeric" })}` : "—");
+                  const fin = resolveEnrollmentFinancials(e, batchState, course, liveRate);
+                  const isPaid = fin.paymentStatus === "paid";
+                  const isPartial = fin.paymentStatus === "partial";
+                  const hasDiscount = fin.discountAmountBdt > 50 || fin.discountAmountEur > 0.5;
+                  // Projected share for display when student is still pending
+                  const displayShares =
+                    fin.amountPaidBdt > 0
+                      ? fin
+                      : resolveEnrollmentFinancials(
+                          {
+                            ...e,
+                            paymentStatus: "paid",
+                            amountPaid: fin.netFeeEur,
+                            amountPaidBdt: fin.netFeeBdt,
+                          },
+                          batchState,
+                          course,
+                          liveRate
+                        );
+                  const studentTimeline =
+                    e.courseTimeline ||
+                    (batchState.startDate && batchState.endDate
+                      ? `${new Date(batchState.startDate).toLocaleDateString("de-DE", {
+                          month: "long",
+                          year: "numeric",
+                        })} — ${new Date(batchState.endDate).toLocaleDateString("de-DE", {
+                          month: "long",
+                          year: "numeric",
+                        })}`
+                      : "—");
+
                   return (
                     <tr key={e.id} className="hover:bg-muted/30 transition-colors">
                       <td className="py-3.5 px-4">
                         <div className="font-bold text-foreground">{e.studentName}</div>
-                        <div className="text-[11px] text-muted-foreground font-mono">{e.sccgId || "ENR-STD"}</div>
+                        <div className="text-[11px] text-muted-foreground">{e.studentEmail}</div>
+                        <div className="text-[10px] text-muted-foreground font-mono">
+                          {e.sccgId || "ENR-STD"}
+                          {e.mobileNumber || e.studentPhone ? ` · ${e.mobileNumber || e.studentPhone}` : ""}
+                        </div>
                       </td>
-                      <td className="py-3.5 px-4 text-muted-foreground">
-                        <div>{e.studentEmail}</div>
-                        <div className="text-[11px]">{e.mobileNumber || e.studentPhone || "—"}</div>
-                      </td>
+
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-1.5">
                           <span className="font-semibold text-foreground">{studentTimeline}</span>
@@ -409,13 +447,63 @@ export default function BatchDetailClient({
                           </button>
                         </div>
                       </td>
-                      <td className="py-3.5 px-4 font-bold text-foreground">
-                        €{getEnrollmentFee(e)}
+
+                      <td className="py-3.5 px-4">
+                        <div className="font-black text-foreground">
+                          ৳{fin.netFeeBdt.toLocaleString()}{" "}
+                          <span className="text-[11px] font-semibold text-muted-foreground">
+                            (€{fin.netFeeEur})
+                          </span>
+                        </div>
+                        {hasDiscount && (
+                          <div className="text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                            Less -৳{fin.discountAmountBdt.toLocaleString()}
+                            {e.discountReason ? ` · ${e.discountReason}` : ""}
+                          </div>
+                        )}
+                        <div className="text-[10px] text-muted-foreground mt-0.5">
+                          Paid: <strong className="text-emerald-600">৳{fin.amountPaidBdt.toLocaleString()}</strong>
+                          {fin.amountRemainingBdt > 0 && (
+                            <span className="text-amber-600 ml-1.5">
+                              · Due: ৳{fin.amountRemainingBdt.toLocaleString()}
+                            </span>
+                          )}
+                        </div>
                       </td>
+
+                      <td className="py-3.5 px-4">
+                        <div className="text-[11px] space-y-0.5">
+                          <div className="font-bold text-blue-700 dark:text-blue-300">
+                            👨🏫 ৳{displayShares.teacherShareBdt.toLocaleString()}{" "}
+                            <span className="text-[10px] font-normal text-muted-foreground">
+                              (€{displayShares.teacherShareEur})
+                            </span>
+                          </div>
+                          <div className="font-bold text-amber-700 dark:text-amber-300">
+                            👨💼 ৳{displayShares.coordinatorShareBdt.toLocaleString()}{" "}
+                            <span className="text-[10px] font-normal text-muted-foreground">
+                              (€{displayShares.coordinatorShareEur})
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-muted-foreground">
+                            {fin.shareMode === "full-fee"
+                              ? "Protected full share"
+                              : fin.shareMode === "custom"
+                              ? "Custom exact split"
+                              : `Proportional (${fin.teacherSharePercent}%/${fin.coordinatorSharePercent}%)`}
+                            {fin.amountPaidBdt === 0 ? " · est." : ""}
+                          </div>
+                        </div>
+                      </td>
+
                       <td className="py-3.5 px-4">
                         {isPaid ? (
                           <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-600 border border-emerald-500/20 inline-flex items-center gap-1">
                             <Check className="w-3 h-3" /> Paid
+                          </span>
+                        ) : isPartial ? (
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/20 inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3" /> Partial
                           </span>
                         ) : (
                           <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-700 border border-amber-500/20 inline-flex items-center gap-1">
@@ -423,23 +511,46 @@ export default function BatchDetailClient({
                           </span>
                         )}
                       </td>
+
                       <td className="py-3.5 px-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
                           <button
                             type="button"
-                            onClick={() => setEditingEnrollment(e)}
-                            className="px-2.5 py-1.5 rounded-xl border border-[#0F4C81]/30 hover:bg-[#0F4C81]/10 text-[#0F4C81] text-xs font-bold transition-all flex items-center gap-1"
-                            title="Zeitraum für Zertifikat anpassen"
+                            onClick={() => setAdjustingPaymentEnrollment(e)}
+                            className="px-2.5 py-1.5 rounded-xl border border-[#0F4C81]/40 bg-[#0F4C81]/5 hover:bg-[#0F4C81]/15 text-[#0F4C81] text-xs font-bold transition-all flex items-center gap-1"
+                            title="Adjust student BDT/EUR payment, discount & teacher/coordinator share"
                           >
-                            <Edit className="w-3 h-3" /> Zeitraum
+                            <SlidersHorizontal className="w-3 h-3" /> Adjust Pay &amp; Share
                           </button>
 
                           <button
                             onClick={async () => {
                               const newStatus = isPaid ? "pending" : "paid";
-                              await updateEnrollmentPaymentStatusAction(e.id, newStatus);
+                              const res = await updateEnrollmentPaymentStatusAction(e.id, newStatus);
+                              const updatedFin = res?.financials;
                               setEnrollments((prev) =>
-                                prev.map((item) => (item.id === e.id ? { ...item, paymentStatus: newStatus } : item))
+                                prev.map((item) =>
+                                  item.id === e.id
+                                    ? {
+                                        ...item,
+                                        paymentStatus: newStatus,
+                                        ...(updatedFin
+                                          ? {
+                                              amountPaid: updatedFin.amountPaidEur,
+                                              amountPaidBdt: updatedFin.amountPaidBdt,
+                                              amountRemaining: updatedFin.amountRemainingEur,
+                                              amountRemainingBdt: updatedFin.amountRemainingBdt,
+                                              teacherShareEur: updatedFin.teacherShareEur,
+                                              teacherShareBdt: updatedFin.teacherShareBdt,
+                                              coordinatorShareEur: updatedFin.coordinatorShareEur,
+                                              coordinatorShareBdt: updatedFin.coordinatorShareBdt,
+                                              sccgShareEur: updatedFin.sccgShareEur,
+                                              sccgShareBdt: updatedFin.sccgShareBdt,
+                                            }
+                                          : {}),
+                                      }
+                                    : item
+                                )
                               );
                             }}
                             className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
@@ -448,7 +559,7 @@ export default function BatchDetailClient({
                                 : "bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
                             }`}
                           >
-                            {isPaid ? "Mark Pending" : "Collect (€" + getEnrollmentFee(e) + ")"}
+                            {isPaid ? "Mark Pending" : `Collect ৳${fin.amountRemainingBdt.toLocaleString()}`}
                           </button>
 
                           <button
@@ -460,8 +571,8 @@ export default function BatchDetailClient({
                                 await deleteEnrollmentAction(e.id);
                                 setEnrollments((prev) => prev.filter((item) => item.id !== e.id));
                                 setMessage({ type: "success", text: `${e.studentName} has been removed from this batch.` });
-                              } catch (err: any) {
-                                alert(err.message || "Failed to remove student from batch");
+                              } catch (err: unknown) {
+                                alert(err instanceof Error ? err.message : "Failed to remove student from batch");
                               } finally {
                                 setLoading(false);
                               }
@@ -483,240 +594,47 @@ export default function BatchDetailClient({
         )}
       </div>
 
-      {/* ── Modal: Add Student to Batch ── */}
+      {/* ── Modal: Add Student to Batch (with BDT/EUR Payment & Perfect Share Adjustment) ── */}
       {showAddStudentModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="bg-card border border-border rounded-3xl p-6 max-w-lg w-full shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-border pb-3">
-              <h3 className="text-lg font-black text-foreground flex items-center gap-2">
-                <Users className="w-5 h-5 text-[#0F4C81]" /> Add Student to {batchState.batchCode}
-              </h3>
-              <button onClick={() => setShowAddStudentModal(false)} className="text-muted-foreground hover:text-foreground text-sm font-bold">✕</button>
-            </div>
+        <StudentPaymentEnrollmentModal
+          mode="add"
+          batch={batchState}
+          course={course}
+          existingClients={existingClients}
+          defaultExchangeRate={liveRate}
+          onClose={() => setShowAddStudentModal(false)}
+          onSuccess={({ enrollment: created, message: msg }) => {
+            setShowAddStudentModal(false);
+            if (created) {
+              setEnrollments((prev) => [created, ...prev]);
+            } else {
+              window.location.reload();
+            }
+            setMessage({ type: "success", text: msg });
+          }}
+        />
+      )}
 
-            {/* Search Existing Clients Dropdown */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-muted-foreground uppercase flex items-center gap-1.5">
-                  <UserCheck className="w-3.5 h-3.5 text-[#0F4C81]" />
-                  <span>Choose From Existing Clients / Candidates</span>
-                </label>
-                <span className="text-[10px] text-muted-foreground font-semibold">
-                  {existingClients.length} registered
-                </span>
-              </div>
-
-              <div className="relative">
-                <div className="relative flex items-center">
-                  <Search className="w-4 h-4 absolute left-3 text-muted-foreground pointer-events-none" />
-                  <input
-                    type="text"
-                    value={clientSearch}
-                    onChange={(e) => {
-                      setClientSearch(e.target.value);
-                      setIsDropdownOpen(true);
-                    }}
-                    onFocus={() => setIsDropdownOpen(true)}
-                    placeholder="Search by client name, email, phone, or ID..."
-                    className="w-full h-10 pl-9 pr-8 rounded-xl border bg-background text-xs focus:outline-none focus:ring-2 focus:ring-[#0F4C81]"
-                  />
-                  {clientSearch ? (
-                    <button
-                      type="button"
-                      onClick={() => setClientSearch("")}
-                      className="absolute right-2.5 text-muted-foreground hover:text-foreground"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5 absolute right-3 text-muted-foreground pointer-events-none" />
-                  )}
-                </div>
-
-                {/* Dropdown Options */}
-                {isDropdownOpen && (
-                  <div className="absolute top-full left-0 right-0 mt-1 max-h-56 overflow-y-auto rounded-xl border border-border bg-card shadow-2xl z-20 divide-y divide-border">
-                    {filteredClients.length > 0 ? (
-                      filteredClients.slice(0, 50).map((c) => (
-                        <button
-                          key={`${c.source}-${c.id}`}
-                          type="button"
-                          onClick={() => handleSelectClient(c)}
-                          className="w-full text-left p-2.5 hover:bg-muted/70 transition-colors flex items-center justify-between gap-3 text-xs"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <span className="font-bold text-foreground truncate">{c.name}</span>
-                              <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${
-                                c.source === "Candidate"
-                                  ? "bg-blue-500/15 text-blue-700 dark:text-blue-300"
-                                  : c.source === "Client"
-                                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                  : "bg-purple-500/15 text-purple-700 dark:text-purple-300"
-                              }`}>
-                                {c.source}
-                              </span>
-                              {c.details && (
-                                <span className="text-[10px] text-muted-foreground truncate">
-                                  • {c.details}
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[11px] text-muted-foreground flex items-center gap-3 mt-0.5 truncate">
-                              {c.email && (
-                                <span className="flex items-center gap-1">
-                                  <Mail className="w-3 h-3 shrink-0" />
-                                  <span className="truncate">{c.email}</span>
-                                </span>
-                              )}
-                              {c.phone && (
-                                <span className="flex items-center gap-1 shrink-0">
-                                  <Phone className="w-3 h-3 shrink-0" />
-                                  <span>{c.phone}</span>
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                          {selectedClient?.id === c.id ? (
-                            <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-                          ) : (
-                            <span className="text-[11px] text-[#0F4C81] font-bold shrink-0 hover:underline">Select</span>
-                          )}
-                        </button>
-                      ))
-                    ) : (
-                      <div className="p-3 text-center text-xs text-muted-foreground">
-                        No clients found matching &quot;{clientSearch}&quot;
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Selected Client indicator */}
-              {selectedClient && (
-                <div className="p-2.5 rounded-xl bg-[#0F4C81]/10 border border-[#0F4C81]/20 flex items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <UserCheck className="w-4 h-4 text-[#0F4C81] shrink-0" />
-                    <div className="truncate">
-                      <span className="font-bold text-foreground">{selectedClient.name}</span>
-                      <span className="text-muted-foreground ml-1.5">({selectedClient.email || selectedClient.phone})</span>
-                    </div>
-                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-[#0F4C81] text-white shrink-0">
-                      {selectedClient.source}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleClearSelectedClient}
-                    className="text-xs text-muted-foreground hover:text-red-600 font-bold p-1"
-                    title="Clear selected client"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="relative flex py-1 items-center">
-              <div className="flex-grow border-t border-border"></div>
-              <span className="flex-shrink mx-2 text-[10px] font-bold text-muted-foreground uppercase">
-                Student Details (Editable)
-              </span>
-              <div className="flex-grow border-t border-border"></div>
-            </div>
-
-            <form
-              action={async (fd) => {
-                setLoading(true);
-                try {
-                  fd.set("registrationType", "batch");
-                  fd.set("batchId", batchState.id);
-                  fd.set("desiredLevel", batchState.level || "A1");
-                  await registerStudentAction(fd);
-                  setShowAddStudentModal(false);
-                  window.location.reload();
-                } catch (err: any) {
-                  alert(err.message || "Failed to add student");
-                } finally {
-                  setLoading(false);
-                }
-              }}
-              className="space-y-3 text-sm"
-            >
-              <input type="hidden" name="candidateId" value={selectedClient?.candidateId || ""} />
-              <div>
-                <label className="block text-xs font-bold text-muted-foreground uppercase mb-1">Full Name *</label>
-                <input
-                  required
-                  name="studentName"
-                  value={formStudentName}
-                  onChange={(e) => setFormStudentName(e.target.value)}
-                  placeholder="Student Name"
-                  className="w-full h-10 px-3 rounded-xl border bg-background text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-muted-foreground uppercase mb-1">Email Address *</label>
-                <input
-                  required
-                  name="studentEmail"
-                  type="email"
-                  value={formStudentEmail}
-                  onChange={(e) => setFormStudentEmail(e.target.value)}
-                  placeholder="student@example.com"
-                  className="w-full h-10 px-3 rounded-xl border bg-background text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-muted-foreground uppercase mb-1">Mobile Number</label>
-                <input
-                  name="mobileNumber"
-                  value={formMobileNumber}
-                  onChange={(e) => setFormMobileNumber(e.target.value)}
-                  placeholder="+49 170 1234567"
-                  className="w-full h-10 px-3 rounded-xl border bg-background text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-muted-foreground uppercase mb-1">
-                  Payment Status
-                </label>
-                <select
-                  name="paymentStatus"
-                  value={formPaymentStatus}
-                  onChange={(e) => setFormPaymentStatus(e.target.value as "paid" | "pending")}
-                  className="w-full h-10 px-3 rounded-xl border bg-background text-xs font-bold"
-                >
-                  <option value="pending">Pending</option>
-                  <option value="paid">Paid (Fully Paid / Verified in Gallery)</option>
-                </select>
-                {selectedClient?.paymentStatus === "paid" && (
-                  <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold mt-1">
-                    ✓ Verified paid from Candidate Gallery
-                  </p>
-                )}
-              </div>
-
-              <div className="flex gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddStudentModal(false)}
-                  className="w-1/2 h-10 rounded-xl border font-bold text-xs"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-1/2 h-10 rounded-xl bg-[#0F4C81] text-white font-bold text-xs hover:bg-[#0D3F6D] transition-colors"
-                >
-                  {loading ? "Adding..." : "Add to Batch"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {/* ── Modal: Adjust Student Payment & Teacher/Coordinator Share ── */}
+      {adjustingPaymentEnrollment && (
+        <StudentPaymentEnrollmentModal
+          mode="edit"
+          batch={batchState}
+          course={course}
+          enrollment={adjustingPaymentEnrollment}
+          defaultExchangeRate={liveRate}
+          onClose={() => setAdjustingPaymentEnrollment(null)}
+          onSuccess={({ updates, message: msg }) => {
+            const targetId = adjustingPaymentEnrollment.id;
+            setAdjustingPaymentEnrollment(null);
+            if (updates) {
+              setEnrollments((prev) =>
+                prev.map((item) => (item.id === targetId ? { ...item, ...updates } : item))
+              );
+            }
+            setMessage({ type: "success", text: msg });
+          }}
+        />
       )}
 
       {/* ── Modal: Edit Batch Details & Instructor ── */}

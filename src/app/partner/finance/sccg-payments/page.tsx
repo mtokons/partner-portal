@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { requirePartnerProfile } from "@/lib/partner-account";
 import { getEffectiveSession } from "@/lib/effective-user";
 import type { SessionUser, WorkflowCategory } from "@/types";
 import { getPartnerByEmail, getCandidates, getTransactions, getProducts } from "@/lib/sharepoint";
@@ -16,8 +17,7 @@ export default async function SccgPaymentsPage() {
   if (!session?.user) redirect("/login");
 
   const user = session.user as SessionUser;
-  const partner = await getPartnerByEmail(user.email!);
-  if (!partner) redirect("/partner-pending");
+  const partner = await requirePartnerProfile(user);
 
   const secCur = partner.preferredCurrency || "BDT";
   const [candidates, transactions, products, rate] = await Promise.all([

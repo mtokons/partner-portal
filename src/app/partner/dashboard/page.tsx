@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { requirePartnerProfile } from "@/lib/partner-account";
 import { getEffectiveUser } from "@/lib/effective-user";
 import { getPartnerByEmail } from "@/lib/sharepoint";
 import { getCandidates, getPayouts, getCandidateTasksByPartner, getSalesOffers, getInvoices, getB2BCompanies } from "@/lib/sharepoint";
@@ -9,6 +10,8 @@ import { RevenueCard } from "@/components/partner/RevenueCard";
 import { CandidateStatsCard } from "@/components/partner/CandidateStatsCard";
 import { TasksWidget } from "@/components/partner/TasksWidget";
 import PartnerCharts from "@/components/partner/PartnerCharts";
+import PartnerInsights, { type EarningsPoint, type ReferralWallet } from "@/components/partner/PartnerInsights";
+import { getPromoterDashboardByEmail } from "@/lib/referral-system";
 import { Award, FileText, ShoppingBag, AlertCircle, TrendingUp, Users, Euro, Building2 } from "lucide-react";
 import Link from "next/link";
 
@@ -23,13 +26,12 @@ export default async function PartnerDashboardPage() {
   const user = await getEffectiveUser();
   if (!user) redirect("/login");
 
-  const partner = await getPartnerByEmail(user.email!);
-  if (!partner) redirect("/partner-pending");
+  const partner = await requirePartnerProfile(user);
 
   const partnerId = partner.id;
   const secCur = partner.preferredCurrency || "BDT";
 
-  const [candidates, payouts, tasks, offers, invoices, b2bCompanies, rate] = await Promise.all([
+  const [candidates, payouts, tasks, offers, invoices, b2bCompanies, rate, referralDash] = await Promise.all([
     getCandidates(partnerId),
     getPayouts(partnerId),
     getCandidateTasksByPartner(partnerId),
@@ -37,6 +39,7 @@ export default async function PartnerDashboardPage() {
     getInvoices(partnerId),
     getB2BCompanies(partnerId),
     secCur !== "EUR" ? getEurToRate(secCur) : Promise.resolve(1),
+    getPromoterDashboardByEmail(user.email!, partner.name, "partner").catch(() => null),
   ]);
 
   const tierStatus = partner.tierStatus || "Silver";
@@ -71,6 +74,45 @@ export default async function PartnerDashboardPage() {
     workflowMap.set(k, (workflowMap.get(k) || 0) + 1);
   });
   const workflowMix = Array.from(workflowMap.entries()).map(([name, value]) => ({ name, value }));
+
+  // Last 6 months: candidate earnings (partner share) + referral commission
+  const now = new Date();
+  const months = Array.from({ length: 6 }, (_, i) => {
+    const d = new Date(now.getFullYear(), now.getMonth() - 5 + i, 1);
+    return { key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`, label: d.toLocaleString("en-GB", { month: "short" }) };
+  });
+  const earnings: EarningsPoint[] = months.map((m) => ({
+    month: m.label,
+    candidates: Math.round(
+      candidates.filter((c) => (c.createdAt || "").startsWith(m.key)).reduce((s, c) => s + (c.partnerShare || 0), 0)
+    ),
+    referrals: Math.round(
+      (referralDash?.conversions || [])
+        .filter((cv) => cv.status !== "cancelled" && cv.status !== "rejected" && cv.createdAt.startsWith(m.key))
+        .reduce((s, cv) => s + cv.commissionEarnedEur, 0)
+    ),
+  }));
+
+  const statusMap = new Map<string, number>();
+  candidates.forEach((c) => {
+    const k = prettifyWorkflow(String(c.currentStatus || "registered"));
+    statusMap.set(k, (statusMap.get(k) || 0) + 1);
+  });
+  const pipeline = Array.from(statusMap.entries())
+    .map(([name, value]) => ({ name, value }))
+    .sort((a, b) => b.value - a.value)
+    .slice(0, 8);
+
+  const referral: ReferralWallet | null = referralDash
+    ? {
+        code: referralDash.profile.referralCode,
+        pendingEur: referralDash.profile.pendingCommissionEur,
+        payableEur: referralDash.profile.walletBalanceEur,
+        paidEur: referralDash.profile.paidOutCommissionEur,
+        conversions: referralDash.conversions.filter((c) => c.status !== "cancelled" && c.status !== "rejected").length,
+        customCodes: referralDash.codes.filter((c) => c.codeOrigin === "custom").length,
+      }
+    : null;
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
@@ -167,6 +209,7 @@ export default async function PartnerDashboardPage() {
       </div>
 
       {/* Visual analytics */}
+      <PartnerInsights earnings={earnings} pipeline={pipeline} referral={referral} />
       <PartnerCharts paymentStatus={paymentStatus} offerStatus={offerStatus} workflowMix={workflowMix} />
     </div>
   );

@@ -17,6 +17,7 @@ import { calculateCommission } from "@/lib/engine/commission";
 import { sendClientEmail } from "@/lib/powerautomate";
 import { revalidatePath } from "next/cache";
 import { isAdministrativeUser } from "@/lib/permissions";
+import { approveReferralConversionsForOrder, cancelReferralConversionsForOrder } from "@/lib/referral-system";
 
 // ── Helpers ──
 
@@ -424,6 +425,18 @@ export async function updateOrderStatusAction(orderId: string, status: "pending"
       }
       await confirmMarketplacePaymentAndActivateServices(order);
     }
+    const paymentConfirmed =
+      (needsMarketplaceVerification && (status === "in-progress" || status === "completed")) || status === "completed";
+    if (paymentConfirmed) {
+      // Payment confirmed → referral commission becomes payable in the referrer's wallet.
+      await approveReferralConversionsForOrder(order.id, user.email || user.name).catch((err) =>
+        console.warn("Referral commission approval failed:", err)
+      );
+    } else if (status === "cancelled") {
+      await cancelReferralConversionsForOrder(order.id, `Order cancelled by ${user.name}`).catch((err) =>
+        console.warn("Referral commission cancellation failed:", err)
+      );
+    }
 
     const nowIso = new Date().toISOString();
     let updatedNotes = needsMarketplaceVerification ? markMarketplacePaymentVerified(order.notes, user.name) : (order.notes || "");
@@ -545,6 +558,16 @@ export async function updateSalesOrderFullAction(data: {
     }
 
     await updateSalesOrder(data.orderId, updates);
+
+    if (data.status === "completed" && order.status !== "completed") {
+      await approveReferralConversionsForOrder(order.id, user.email || user.name).catch((err) =>
+        console.warn("Referral commission approval failed:", err)
+      );
+    } else if (data.status === "cancelled" && order.status !== "cancelled") {
+      await cancelReferralConversionsForOrder(order.id, `Order cancelled by ${user.name}`).catch((err) =>
+        console.warn("Referral commission cancellation failed:", err)
+      );
+    }
 
     revalidatePath("/sales/orders");
     revalidatePath(`/sales/orders/${data.orderId}`);

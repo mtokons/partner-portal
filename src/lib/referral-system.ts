@@ -15,6 +15,7 @@ import {
   getCustomers,
   createSccgExpenseRecord,
 } from "@/lib/sharepoint";
+import { computeStackedPricing, round2, splitAllocation } from "@/lib/referral-pricing";
 
 export type CommissionRewardType = "percentage" | "fixed_eur" | "fixed_bdt" | "percent";
 export type PromoterCommissionType = CommissionRewardType;
@@ -29,6 +30,10 @@ export type PromoterCategory =
 export type PromoterRole = "candidate" | "customer" | "partner" | "influencer" | "staff";
 export type PromoterTier = "bronze" | "silver" | "gold" | "ambassador";
 export type BuyerDiscountType = "none" | "percentage" | "percent" | "fixed_eur";
+/** "promo" = SCCG campaign discount (no commission); "referral" = owned by a referrer who earns commission. */
+export type CodeKind = "referral" | "promo";
+/** "default" = auto-created with the account; "custom" = created by the referrer for a client; "admin" = created by SCCG. */
+export type CodeOrigin = "default" | "custom" | "admin";
 export type ReferralConversionStatus =
   | "pending"
   | "on_hold"
@@ -58,6 +63,8 @@ export interface PromoterProfile {
   defaultCommissionType: CommissionRewardType;
   defaultCommissionRate: number;
   buyerDiscountPct: number;
+  /** Total % a referrer may split between client discount and own commission (custom codes). */
+  commissionAllocationPct?: number;
   payoutMethod: PromoterPayoutMethod;
   payoutAccountDetails: string;
   walletBalanceEur: number;
@@ -84,6 +91,12 @@ export interface PromoterCodeRecord {
   promoterEmail: string;
   promoterPhone?: string;
   promoterCategory?: PromoterCategory;
+  codeKind?: CodeKind;
+  codeOrigin?: CodeOrigin;
+  /** Referrer allocation at the time the code was issued (discount + commission). */
+  allocationPct?: number;
+  clientName?: string;
+  clientEmail?: string;
   campaignName: string;
   productScope: string; // "all" or specific product/service ID or title
   // Promoter commission configuration
@@ -136,6 +149,12 @@ export interface ReferralConversionRecord {
   productCategory: "service" | "product" | "package" | "language_course";
   orderAmountEur: number;
   buyerDiscountEur: number;
+  /** Promo code stacked before the referral code (if any). */
+  promoCode?: string;
+  promoDiscountEur?: number;
+  referralDiscountEur?: number;
+  codeOrigin?: CodeOrigin;
+  allocationPct?: number;
   finalPaidEur: number;
   finalPaidBdt: number;
   liveEurToBdtRate?: number;
@@ -289,6 +308,9 @@ const SEED_CODES: PromoterCodeRecord[] = [
     promoterId: "PROMO-RABIUL",
     promoterName: "Rabiul H Chowdhury",
     promoterEmail: "rabiul@mysccg.de",
+    codeKind: "referral",
+    codeOrigin: "default",
+    allocationPct: 15,
     campaignName: "Bangladesh Career & Language Referral",
     productScope: "all",
     commissionType: "percentage",
@@ -308,6 +330,9 @@ const SEED_CODES: PromoterCodeRecord[] = [
     promoterId: "PROMO-HASNAIN",
     promoterName: "Muhammad Hasnain",
     promoterEmail: "hasnain@mysccg.de",
+    codeKind: "referral",
+    codeOrigin: "default",
+    allocationPct: 15,
     campaignName: "SCCG Direct Germany & Global Referral",
     productScope: "all",
     commissionType: "percentage",
@@ -383,6 +408,11 @@ export async function getReferralSystemData(): Promise<ReferralSystemState> {
             promoterName: data.promoterName || "SCCG Promoter",
             promoterEmail: (data.promoterEmail || "").toLowerCase(),
             promoterPhone: data.promoterPhone || "",
+            codeKind: data.codeKind === "promo" ? "promo" : "referral",
+            codeOrigin: data.codeOrigin === "custom" || data.codeOrigin === "default" ? data.codeOrigin : "admin",
+            allocationPct: data.allocationPct !== undefined ? Number(data.allocationPct) : undefined,
+            clientName: data.clientName || undefined,
+            clientEmail: data.clientEmail || undefined,
             campaignName: data.campaignName || data.notes || "Service & Product Promotion",
             productScope:
               data.productScope ||
@@ -426,10 +456,12 @@ export async function getReferralSystemData(): Promise<ReferralSystemState> {
         promoterId: sp.ownerId || clean,
         promoterName: sp.ownerName || "SCCG Partner",
         promoterEmail: sp.ownerId?.includes("@") ? sp.ownerId.toLowerCase() : "partner@mysccg.de",
-        campaignName: "SharePoint Linked Promo Code",
+        codeKind: sp.codeType === "promo-general" ? "promo" : "referral",
+        codeOrigin: "admin",
+        campaignName: sp.codeType === "promo-general" ? "SCCG Promotion" : "SharePoint Linked Promo Code",
         productScope: sp.applicableProducts || "all",
         commissionType: "percentage",
-        commissionRate: 10,
+        commissionRate: sp.codeType === "promo-general" ? 0 : 10,
         buyerDiscountType:
           sp.discountType === "fixed" ? "fixed_eur" : sp.discountType === "percent" ? "percentage" : "none",
         buyerDiscountValue: Number(sp.discountValue || 0),
@@ -437,6 +469,7 @@ export async function getReferralSystemData(): Promise<ReferralSystemState> {
         maxUses: sp.maxUses && Number(sp.maxUses) > 0 ? Number(sp.maxUses) : null,
         active: sp.status === "active",
         shareableLink: sp.shareableLink || buildReferralLink(clean),
+        expiresAt: sp.validUntil || null,
         sharepointPromoId: sp.id,
         createdAt: sp.createdAt || new Date().toISOString(),
         updatedAt: sp.updatedAt || sp.createdAt || new Date().toISOString(),
@@ -480,6 +513,11 @@ export async function getReferralSystemData(): Promise<ReferralSystemState> {
             productCategory: data.productCategory || "service",
             orderAmountEur,
             buyerDiscountEur,
+            promoCode: data.promoCode || undefined,
+            promoDiscountEur: data.promoDiscountEur !== undefined ? Number(data.promoDiscountEur) : undefined,
+            referralDiscountEur: data.referralDiscountEur !== undefined ? Number(data.referralDiscountEur) : undefined,
+            codeOrigin: data.codeOrigin || undefined,
+            allocationPct: data.allocationPct !== undefined ? Number(data.allocationPct) : undefined,
             finalPaidEur,
             finalPaidBdt,
             commissionType: normalizeCommissionType(data.commissionType),
@@ -547,6 +585,7 @@ export async function getReferralSystemData(): Promise<ReferralSystemState> {
   }
 
   for (const c of rawCodes) {
+    if (c.codeKind === "promo") continue;
     const key = (c.promoterEmail || c.promoterId).toLowerCase();
     if (!promoterMap.has(key) && !deletedPromoterEmails.has(key) && !deletedPromoterIds.has(c.promoterId)) {
       promoterMap.set(key, {
@@ -678,6 +717,7 @@ export async function createOrUpdatePromoterProfile(input: {
   buyerDiscountPct?: number;
   payoutMethod?: PromoterPayoutMethod;
   payoutAccountDetails?: string;
+  commissionAllocationPct?: number;
 }): Promise<PromoterProfile> {
   const db = getAdminFirestore();
   const cleanEmail = input.email.trim().toLowerCase();
@@ -693,11 +733,20 @@ export async function createOrUpdatePromoterProfile(input: {
   const existingData = existingDoc ? (existingDoc.data() as PromoterProfile) : null;
 
   const docId = existingDoc ? existingDoc.id : `PROMO-${Date.now().toString(36).toUpperCase()}`;
-  const defaultCode = normalizeReferralCode(
+  let defaultCode = normalizeReferralCode(
     input.referralCode ||
       existingData?.referralCode ||
-      `${input.name.replace(/[^a-zA-Z0-9]/g, "").slice(0, 6).toUpperCase() || "SCCG"}10`
+      `${input.name.replace(/[^a-zA-Z0-9]/g, "").slice(0, 6).toUpperCase() || "SCCG"}${Math.random().toString(36).slice(2, 5).toUpperCase()}`
   );
+  // Never attach a brand-new account to a code someone else already owns.
+  if (!existingData?.referralCode && !input.referralCode) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const owner = await db.collection(CODES_COLLECTION).where("code", "==", defaultCode).get().catch(() => null);
+      const ownerEmail = owner && !owner.empty ? String(owner.docs[0].data().promoterEmail || "").toLowerCase() : "";
+      if (!ownerEmail || ownerEmail === cleanEmail) break;
+      defaultCode = normalizeReferralCode(`${defaultCode.slice(0, 8)}${Math.random().toString(36).slice(2, 5)}`);
+    }
+  }
 
   const profile: PromoterProfile = {
     id: docId,
@@ -712,6 +761,10 @@ export async function createOrUpdatePromoterProfile(input: {
     ),
     defaultCommissionRate: Number(input.defaultCommissionRate ?? existingData?.defaultCommissionRate ?? 10),
     buyerDiscountPct: Number(input.buyerDiscountPct ?? existingData?.buyerDiscountPct ?? 5),
+    commissionAllocationPct:
+      input.commissionAllocationPct !== undefined
+        ? Number(input.commissionAllocationPct)
+        : existingData?.commissionAllocationPct,
     payoutMethod: input.payoutMethod || existingData?.payoutMethod || "bkash",
     payoutAccountDetails: input.payoutAccountDetails?.trim() ?? existingData?.payoutAccountDetails ?? "",
     walletBalanceEur: existingData?.walletBalanceEur ?? 0,
@@ -750,6 +803,12 @@ export async function createOrUpdatePromoterProfile(input: {
       commissionRate: profile.defaultCommissionRate,
       buyerDiscountType: profile.buyerDiscountPct > 0 ? "percentage" : "none",
       buyerDiscountValue: profile.buyerDiscountPct,
+      codeKind: "referral",
+      codeOrigin: "default",
+      allocationPct: round2(
+        profile.commissionAllocationPct ?? profile.defaultCommissionRate + profile.buyerDiscountPct
+      ),
+      createdByEmail: profile.email,
     });
   }
 
@@ -770,6 +829,13 @@ export async function createPromoterCode(input: {
   maxUses?: number | null;
   expiresAt?: string | null;
   createdByEmail?: string;
+  codeKind?: CodeKind;
+  codeOrigin?: CodeOrigin;
+  allocationPct?: number;
+  clientName?: string;
+  clientEmail?: string;
+  /** Refuse to overwrite a code that already exists (used for self-service custom codes). */
+  rejectIfExists?: boolean;
 }): Promise<PromoterCodeRecord> {
   const db = getAdminFirestore();
   const cleanCode = normalizeReferralCode(input.code);
@@ -785,6 +851,9 @@ export async function createPromoterCode(input: {
 
   const existingDoc = existingSnap && !existingSnap.empty ? existingSnap.docs[0] : null;
   const existingData = existingDoc ? (existingDoc.data() as PromoterCodeRecord) : null;
+  if (input.rejectIfExists && existingDoc && (existingDoc.data() as { deleted?: boolean }).deleted !== true) {
+    throw new Error(`The code "${cleanCode}" is already taken. Please choose another one.`);
+  }
   const now = new Date().toISOString();
   const docId = existingDoc ? existingDoc.id : `CODE-${cleanCode}`;
 
@@ -794,6 +863,11 @@ export async function createPromoterCode(input: {
     promoterId: input.promoterId,
     promoterName: input.promoterName.trim(),
     promoterEmail: input.promoterEmail.trim().toLowerCase(),
+    codeKind: input.codeKind || existingData?.codeKind || "referral",
+    codeOrigin: input.codeOrigin || existingData?.codeOrigin || "admin",
+    allocationPct: input.allocationPct ?? existingData?.allocationPct,
+    clientName: input.clientName?.trim() || existingData?.clientName,
+    clientEmail: input.clientEmail?.trim().toLowerCase() || existingData?.clientEmail,
     campaignName: input.campaignName?.trim() || "Service & Product Promotion",
     productScope: input.productScope?.trim() || "all",
     commissionType: normalizeCommissionType(input.commissionType),
@@ -811,13 +885,13 @@ export async function createPromoterCode(input: {
     createdByEmail: input.createdByEmail || "admin@mysccg.de",
   };
 
-  await db.collection(CODES_COLLECTION).doc(docId).set(record, { merge: true });
+  await db.collection(CODES_COLLECTION).doc(docId).set({ ...record, deleted: false }, { merge: true });
 
   try {
     if (!record.sharepointPromoId) {
       const spCreated = await createPromoCode({
         code: record.code,
-        codeType: "referral-partner-individual",
+        codeType: record.codeKind === "promo" ? "promo-general" : "referral-partner-individual",
         ownerId: record.promoterEmail || record.promoterId,
         ownerName: record.promoterName,
         discountType:
@@ -901,6 +975,7 @@ export async function updatePromoterProfileById(
     defaultCommissionType?: CommissionRewardType;
     defaultCommissionRate?: number;
     buyerDiscountPct?: number;
+    commissionAllocationPct?: number;
     payoutMethod?: PromoterPayoutMethod;
     payoutAccountDetails?: string;
     active?: boolean;
@@ -928,6 +1003,10 @@ export async function updatePromoterProfileById(
       input.defaultCommissionRate !== undefined ? Number(input.defaultCommissionRate) : existing.defaultCommissionRate,
     buyerDiscountPct:
       input.buyerDiscountPct !== undefined ? Number(input.buyerDiscountPct) : existing.buyerDiscountPct,
+    commissionAllocationPct:
+      input.commissionAllocationPct !== undefined && !Number.isNaN(Number(input.commissionAllocationPct))
+        ? Number(input.commissionAllocationPct)
+        : existing.commissionAllocationPct,
     payoutMethod: input.payoutMethod || existing.payoutMethod,
     payoutAccountDetails:
       input.payoutAccountDetails !== undefined ? input.payoutAccountDetails.trim() : existing.payoutAccountDetails,
@@ -1101,6 +1180,11 @@ export async function updateReferralConversionById(
   };
 
   await docRef.set(updated, { merge: true });
+  // Manual approval of a pending commission makes it payable (same as automatic approval).
+  if (existing.status === "pending" && (updated.status === "approved" || updated.status === "credited")) {
+    await docRef.set({ creditedToAccountAt: now }, { merge: true });
+    await postCommissionToWallet(updated);
+  }
   return updated;
 }
 
@@ -1177,15 +1261,11 @@ export async function deleteReferralPayoutById(payoutId: string): Promise<void> 
 // 3. Validate Promo / Referral Code & Record Conversion
 // ============================================================
 
-export async function validatePromoterCode(
-  rawCode: string,
-  orderAmountEur: number,
-  productId?: string,
-  conversionRate = DEFAULT_EUR_TO_BDT
-): Promise<{
+export interface CodeValidationResult {
   valid: boolean;
   error?: string;
   code: string;
+  codeKind: CodeKind;
   promoterId: string;
   promoterName: string;
   promoterEmail: string;
@@ -1193,11 +1273,20 @@ export async function validatePromoterCode(
   promoterCommissionEur: number;
   promoterCommissionBdt: number;
   codeRecord?: PromoterCodeRecord;
-}> {
+}
+
+export async function validatePromoterCode(
+  rawCode: string,
+  orderAmountEur: number,
+  productId?: string,
+  conversionRate = DEFAULT_EUR_TO_BDT,
+  options: { expectedKind?: CodeKind; buyerEmail?: string; state?: ReferralSystemState } = {}
+): Promise<CodeValidationResult> {
   const clean = normalizeReferralCode(rawCode);
   const emptyRes = {
     valid: false,
     code: clean,
+    codeKind: options.expectedKind || ("referral" as CodeKind),
     promoterId: "",
     promoterName: "",
     promoterEmail: "",
@@ -1210,11 +1299,32 @@ export async function validatePromoterCode(
     return { ...emptyRes, error: "Please enter a valid referral or promo code." };
   }
 
-  const state = await getReferralSystemData();
+  const state = options.state || (await getReferralSystemData());
   const match = state.codes.find((c) => c.code.toUpperCase() === clean);
 
   if (!match) {
     return { ...emptyRes, error: `Promo/Referral code "${clean}" was not found.` };
+  }
+  const kind: CodeKind = match.codeKind === "promo" ? "promo" : "referral";
+  if (options.expectedKind && options.expectedKind !== kind) {
+    return {
+      ...emptyRes,
+      error:
+        kind === "promo"
+          ? `"${clean}" is a promo code — please enter it in the Promo code field.`
+          : `"${clean}" is a referral code — please enter it in the Referral code field.`,
+    };
+  }
+  if (match.expiresAt && new Date(match.expiresAt).getTime() < Date.now()) {
+    return { ...emptyRes, error: `Promo/Referral code "${clean}" has expired.` };
+  }
+  if (
+    kind === "referral" &&
+    options.buyerEmail &&
+    match.promoterEmail &&
+    options.buyerEmail.trim().toLowerCase() === match.promoterEmail.toLowerCase()
+  ) {
+    return { ...emptyRes, error: "You cannot use your own referral code for your own purchase." };
   }
   if (!match.active) {
     return { ...emptyRes, error: `Promo/Referral code "${clean}" is currently paused.` };
@@ -1223,45 +1333,82 @@ export async function validatePromoterCode(
     return { ...emptyRes, error: `Promo/Referral code "${clean}" has reached its maximum usage limit.` };
   }
 
-  const subtotal = Math.max(0, Number(orderAmountEur || 0));
-  let buyerDiscountEur = 0;
-  if (
-    (match.buyerDiscountType === "percentage" || match.buyerDiscountType === "percent") &&
-    match.buyerDiscountValue > 0
-  ) {
-    buyerDiscountEur = Math.round(subtotal * (match.buyerDiscountValue / 100) * 100) / 100;
-  } else if (match.buyerDiscountType === "fixed_eur" && match.buyerDiscountValue > 0) {
-    buyerDiscountEur = Math.min(subtotal, match.buyerDiscountValue);
-  }
-
-  const netOrderEur = Math.max(0, subtotal - buyerDiscountEur);
   const rate = conversionRate > 0 ? conversionRate : DEFAULT_EUR_TO_BDT;
-
-  let promoterCommissionEur = 0;
-  let promoterCommissionBdt = 0;
-
-  if (match.commissionType === "percentage" || match.commissionType === "percent") {
-    promoterCommissionEur = Math.round(netOrderEur * (match.commissionRate / 100) * 100) / 100;
-    promoterCommissionBdt = Math.round(promoterCommissionEur * rate);
-  } else if (match.commissionType === "fixed_eur") {
-    promoterCommissionEur = match.commissionRate;
-    promoterCommissionBdt = Math.round(match.commissionRate * rate);
-  } else if (match.commissionType === "fixed_bdt") {
-    promoterCommissionBdt = match.commissionRate;
-    promoterCommissionEur = Math.round((match.commissionRate / rate) * 100) / 100;
-  }
+  const pricing = computeStackedPricing({
+    subtotalEur: orderAmountEur,
+    referral: {
+      discountType: match.buyerDiscountType,
+      discountValue: match.buyerDiscountValue,
+      commissionType: match.commissionType,
+      commissionRate: kind === "promo" ? 0 : match.commissionRate,
+    },
+    eurToBdt: rate,
+  });
 
   return {
     valid: true,
     code: match.code,
+    codeKind: kind,
     promoterId: match.promoterId,
     promoterName: match.promoterName,
     promoterEmail: match.promoterEmail,
-    buyerDiscountEur,
-    promoterCommissionEur,
-    promoterCommissionBdt,
+    buyerDiscountEur: pricing.referralDiscountEur,
+    promoterCommissionEur: pricing.commissionEur,
+    promoterCommissionBdt: pricing.commissionBdt,
     codeRecord: match,
   };
+}
+
+/**
+ * Quote checkout with an optional promo code and an optional referral code.
+ * Promo applies to the original price; the referral code applies to the promo-discounted price.
+ */
+export async function quoteCheckoutDiscounts(input: {
+  subtotalEur: number;
+  promoCode?: string;
+  referralCode?: string;
+  productId?: string;
+  buyerEmail?: string;
+  eurToBdt?: number;
+}): Promise<{
+  promo: CodeValidationResult | null;
+  referral: CodeValidationResult | null;
+  pricing: ReturnType<typeof computeStackedPricing>;
+}> {
+  const rate = input.eurToBdt && input.eurToBdt > 0 ? input.eurToBdt : DEFAULT_EUR_TO_BDT;
+  const state = await getReferralSystemData();
+  const subtotal = Math.max(0, Number(input.subtotalEur) || 0);
+
+  const promo = input.promoCode?.trim()
+    ? await validatePromoterCode(input.promoCode, subtotal, input.productId, rate, { expectedKind: "promo", state })
+    : null;
+  const promoRec = promo?.valid ? promo.codeRecord : undefined;
+  const afterPromo = round2(subtotal - (promo?.valid ? promo.buyerDiscountEur : 0));
+
+  const referral = input.referralCode?.trim()
+    ? await validatePromoterCode(input.referralCode, afterPromo, input.productId, rate, {
+        expectedKind: "referral",
+        buyerEmail: input.buyerEmail,
+        state,
+      })
+    : null;
+  const refRec = referral?.valid ? referral.codeRecord : undefined;
+
+  const pricing = computeStackedPricing({
+    subtotalEur: subtotal,
+    promo: promoRec ? { discountType: promoRec.buyerDiscountType, discountValue: promoRec.buyerDiscountValue } : null,
+    referral: refRec
+      ? {
+          discountType: refRec.buyerDiscountType,
+          discountValue: refRec.buyerDiscountValue,
+          commissionType: refRec.commissionType,
+          commissionRate: refRec.commissionRate,
+        }
+      : null,
+    eurToBdt: rate,
+  });
+
+  return { promo, referral, pricing };
 }
 
 export async function recordPromoterConversion(input: {
@@ -1275,11 +1422,17 @@ export async function recordPromoterConversion(input: {
   productTitle?: string;
   productName?: string;
   productCategory?: "service" | "product" | "package" | "language_course";
+  /** Original order value before any promo/referral discount. */
   orderAmountEur: number;
   orderAmountBdt?: number;
+  /** Promo code stacked before this referral code; the referral applies to the remaining price. */
+  promoCode?: string;
+  promoDiscountEur?: number;
   paymentGateway?: string;
   receivedByAccount?: string;
   conversionRate?: number;
+  /** "pending" until payment is verified; "approved" makes the commission payable immediately. */
+  status?: "pending" | "approved";
 }): Promise<ReferralConversionRecord | null> {
   const rate =
     input.conversionRate && input.conversionRate > 0
@@ -1288,7 +1441,13 @@ export async function recordPromoterConversion(input: {
       ? input.orderAmountBdt / input.orderAmountEur
       : DEFAULT_EUR_TO_BDT;
 
-  const check = await validatePromoterCode(input.code, input.orderAmountEur, input.productId, rate);
+  const orderAmountEur = Math.max(0, Number(input.orderAmountEur || 0));
+  const promoDiscountEur = Math.min(orderAmountEur, Math.max(0, Number(input.promoDiscountEur || 0)));
+  const afterPromoEur = round2(orderAmountEur - promoDiscountEur);
+
+  const check = await validatePromoterCode(input.code, afterPromoEur, input.productId, rate, {
+    buyerEmail: input.buyerEmail,
+  });
   if (!check.valid || !check.codeRecord) {
     throw new Error(check.error || `Invalid referral code: ${input.code}`);
   }
@@ -1297,12 +1456,13 @@ export async function recordPromoterConversion(input: {
   const now = new Date().toISOString();
   const codeRec = check.codeRecord;
 
-  const orderAmountEur = Math.max(0, Number(input.orderAmountEur || 0));
-  const buyerDiscountEur = check.buyerDiscountEur;
-  const finalPaidEur = Math.max(0, Number((orderAmountEur - buyerDiscountEur).toFixed(2)));
+  const referralDiscountEur = check.buyerDiscountEur;
+  const buyerDiscountEur = round2(promoDiscountEur + referralDiscountEur);
+  const finalPaidEur = Math.max(0, round2(orderAmountEur - buyerDiscountEur));
   const finalPaidBdt = input.orderAmountBdt
     ? Math.round(Number(input.orderAmountBdt))
     : Math.round(finalPaidEur * rate);
+  const status = input.status || "approved";
 
   const gateway = input.paymentGateway || "BD Bank Account";
   const receivedBy =
@@ -1330,6 +1490,11 @@ export async function recordPromoterConversion(input: {
     productCategory: input.productCategory || "service",
     orderAmountEur,
     buyerDiscountEur,
+    promoCode: input.promoCode ? normalizeReferralCode(input.promoCode) : undefined,
+    promoDiscountEur,
+    referralDiscountEur,
+    codeOrigin: codeRec.codeOrigin,
+    allocationPct: codeRec.allocationPct,
     finalPaidEur,
     finalPaidBdt,
     commissionType: codeRec.commissionType,
@@ -1338,8 +1503,8 @@ export async function recordPromoterConversion(input: {
     commissionEarnedBdt: check.promoterCommissionBdt,
     paymentGateway: gateway,
     receivedByAccount: receivedBy,
-    status: "credited",
-    creditedToAccountAt: now,
+    status,
+    creditedToAccountAt: status === "approved" ? now : undefined,
     createdAt: now,
     updatedAt: now,
   };
@@ -1357,6 +1522,26 @@ export async function recordPromoterConversion(input: {
       { merge: true }
     )
     .catch(() => {});
+
+  if (status === "approved") {
+    await postCommissionToWallet(record);
+  }
+
+  return record;
+}
+
+/** Credit an approved conversion's commission to the referrer's wallet and commission ledger (payable). */
+async function postCommissionToWallet(record: ReferralConversionRecord): Promise<void> {
+  if (!record.commissionEarnedEur || record.commissionEarnedEur <= 0) return;
+  const now = new Date().toISOString();
+  const orderNumber = record.orderNumber || record.orderId || record.id;
+  const productTitle = record.productTitle;
+  const codeRec = {
+    id: record.codeId || record.code,
+    promoterEmail: record.promoterEmail,
+    promoterId: record.promoterId,
+    promoterName: record.promoterName,
+  };
 
   try {
     const recipientKey = codeRec.promoterEmail || codeRec.promoterId;
@@ -1411,8 +1596,341 @@ export async function recordPromoterConversion(input: {
   } catch {
     // Non-blocking SharePoint wallet/ledger sync
   }
+}
 
-  return record;
+/**
+ * Payment for an order was confirmed: make its pending referral commissions payable
+ * (status "approved") and credit them to the referrer's wallet. Idempotent.
+ */
+export async function approveReferralConversionsForOrder(
+  orderId: string,
+  approvedBy = "payment-verification"
+): Promise<number> {
+  if (!orderId) return 0;
+  const db = getAdminFirestore();
+  const snap = await db.collection(CONVERSIONS_COLLECTION).where("orderId", "==", orderId).get().catch(() => null);
+  if (!snap || snap.empty) return 0;
+
+  const now = new Date().toISOString();
+  let approved = 0;
+  for (const doc of snap.docs) {
+    const data = doc.data() as ReferralConversionRecord & { deleted?: boolean };
+    if (data.deleted || data.status !== "pending") continue;
+    await doc.ref.set(
+      { status: "approved", creditedToAccountAt: now, updatedAt: now, adminNotes: `Auto-approved after payment (${approvedBy})` },
+      { merge: true }
+    );
+    await postCommissionToWallet({ ...data, id: doc.id, status: "approved" });
+    approved += 1;
+  }
+  return approved;
+}
+
+/** Order was cancelled before payment: cancel its pending commissions and release the code use. */
+export async function cancelReferralConversionsForOrder(orderId: string, reason = "Order cancelled"): Promise<number> {
+  if (!orderId) return 0;
+  const db = getAdminFirestore();
+  const snap = await db.collection(CONVERSIONS_COLLECTION).where("orderId", "==", orderId).get().catch(() => null);
+  if (!snap || snap.empty) return 0;
+
+  const now = new Date().toISOString();
+  let cancelled = 0;
+  for (const doc of snap.docs) {
+    const data = doc.data() as ReferralConversionRecord & { deleted?: boolean };
+    if (data.deleted || (data.status !== "pending" && data.status !== "on_hold")) continue;
+    await doc.ref.set({ status: "cancelled", updatedAt: now, adminNotes: reason }, { merge: true });
+    if (data.codeId) {
+      const codeRef = db.collection(CODES_COLLECTION).doc(data.codeId);
+      const codeDoc = await codeRef.get().catch(() => null);
+      const uses = Number(codeDoc?.data()?.usesCount || 0);
+      if (codeDoc?.exists && uses > 0) await codeRef.set({ usesCount: uses - 1, updatedAt: now }, { merge: true });
+    }
+    cancelled += 1;
+  }
+  return cancelled;
+}
+
+/** Count one use of a promo (non-commission) code. Best effort. */
+export async function recordPromoCodeUse(rawCode: string): Promise<void> {
+  const clean = normalizeReferralCode(rawCode);
+  if (!clean) return;
+  try {
+    const state = await getReferralSystemData();
+    const match = state.codes.find((c) => c.code === clean);
+    if (!match) return;
+    const now = new Date().toISOString();
+    if (match.id.startsWith("sp-") && match.sharepointPromoId) {
+      await updatePromoCode(match.sharepointPromoId, { currentUses: (match.usesCount || 0) + 1 });
+    } else {
+      await getAdminFirestore()
+        .collection(CODES_COLLECTION)
+        .doc(match.id)
+        .set({ usesCount: (match.usesCount || 0) + 1, updatedAt: now }, { merge: true });
+    }
+  } catch {
+    // Usage counters must never block checkout
+  }
+}
+
+// ============================================================
+// 3b. Commission Allocation, Custom Client Codes & Default Accounts
+// ============================================================
+
+/** Partners share up to this % of each referred sale between the client (upfront discount) and themselves. */
+export const PARTNER_REFERRAL_ALLOCATION_PCT = 20;
+
+/** A partner's referral share: the admin-set value, otherwise the 20% default. Never throws. */
+export async function getPartnerReferralAllocationByEmail(email: string): Promise<number> {
+  try {
+    const snap = await getAdminFirestore()
+      .collection(PROMOTERS_COLLECTION)
+      .where("email", "==", email.trim().toLowerCase())
+      .limit(1)
+      .get();
+    const pct = Number(snap.empty ? 0 : snap.docs[0].data().commissionAllocationPct || 0);
+    return pct > 0 ? round2(pct) : PARTNER_REFERRAL_ALLOCATION_PCT;
+  } catch {
+    return PARTNER_REFERRAL_ALLOCATION_PCT;
+  }
+}
+
+/**
+ * The total % a referrer can split between a client discount and their own commission.
+ * Priority: explicit allocation set by admin → partners: 20% → others: default commission + default discount.
+ */
+export async function getCommissionAllocationPct(profile: PromoterProfile, roleHint?: PromoterRole): Promise<number> {
+  if (profile.commissionAllocationPct && profile.commissionAllocationPct > 0) {
+    return round2(profile.commissionAllocationPct);
+  }
+  if (profile.role === "partner" || roleHint === "partner") return PARTNER_REFERRAL_ALLOCATION_PCT;
+  const isPercentType = profile.defaultCommissionType === "percentage" || profile.defaultCommissionType === "percent";
+  return round2((isPercentType ? profile.defaultCommissionRate : 0) + (profile.buyerDiscountPct || 0));
+}
+
+/**
+ * Partners' default code gives the client no upfront discount — the partner keeps the whole
+ * allocation and can share part of it with a client via a custom code. Migrates partner
+ * defaults still on the legacy auto-generated 5% discount / 10% commission. Returns true if changed.
+ */
+async function alignPartnerDefaultCode(profile: PromoterProfile, codes: PromoterCodeRecord[]): Promise<boolean> {
+  const isLegacyProfile = Number(profile.buyerDiscountPct) === 5 && Number(profile.defaultCommissionRate) === 10;
+  const defaultCode = codes.find((c) => c.code === normalizeReferralCode(profile.referralCode));
+  const isLegacyCode =
+    !!defaultCode &&
+    defaultCode.codeOrigin !== "custom" &&
+    !defaultCode.id.startsWith("sp-") &&
+    Number(defaultCode.buyerDiscountValue) === 5 &&
+    Number(defaultCode.commissionRate) === 10;
+  if (!isLegacyProfile && !isLegacyCode) return false;
+
+  const allocation = await getCommissionAllocationPct(profile, "partner");
+  const db = getAdminFirestore();
+  const now = new Date().toISOString();
+  if (isLegacyProfile) {
+    await db.collection(PROMOTERS_COLLECTION).doc(profile.id).set(
+      { role: "partner", buyerDiscountPct: 0, defaultCommissionRate: allocation, defaultCommissionType: "percentage", updatedAt: now },
+      { merge: true }
+    );
+  }
+  if (isLegacyCode && defaultCode) {
+    await db.collection(CODES_COLLECTION).doc(defaultCode.id).set(
+      {
+        buyerDiscountType: "none",
+        buyerDiscountValue: 0,
+        commissionType: "percentage",
+        commissionRate: allocation,
+        allocationPct: allocation,
+        codeKind: "referral",
+        codeOrigin: "default",
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+    if (defaultCode.sharepointPromoId) {
+      await updatePromoCode(defaultCode.sharepointPromoId, { discountType: "none", discountValue: 0 }).catch(() => {});
+    }
+  }
+  return true;
+}
+
+function suggestCustomCode(ownerName: string, clientName?: string): string {
+  const owner = (ownerName || "SCCG").replace(/[^a-zA-Z0-9]/g, "").slice(0, 5).toUpperCase() || "SCCG";
+  const client = (clientName || "").replace(/[^a-zA-Z0-9]/g, "").slice(0, 4).toUpperCase();
+  const suffix = Math.random().toString(36).slice(2, 5).toUpperCase();
+  return normalizeReferralCode(`${owner}-${client || "VIP"}${suffix}`);
+}
+
+/**
+ * A partner/referrer issues a custom referral code for a specific client.
+ * The client discount comes out of the referrer's own allocation, so the referrer's
+ * commission on purchases with this code is reduced by the same amount.
+ */
+export async function createCustomReferralCode(input: {
+  ownerEmail: string;
+  ownerName?: string;
+  role?: PromoterRole;
+  buyerDiscountPct: number;
+  code?: string;
+  clientName?: string;
+  clientEmail?: string;
+  maxUses?: number | null;
+  expiresAt?: string | null;
+  productScope?: string;
+}): Promise<{ code: PromoterCodeRecord; allocationPct: number; commissionPct: number }> {
+  const dashboard = await getPromoterDashboardByEmail(input.ownerEmail, input.ownerName, input.role || "partner");
+  const profile = dashboard.profile;
+  if (!profile.active) throw new Error("Your referral account is currently on hold. Please contact SCCG.");
+
+  const allocationPct = await getCommissionAllocationPct(profile, input.role || "partner");
+  const split = splitAllocation(allocationPct, input.buyerDiscountPct);
+  if (!split.ok) throw new Error(split.error);
+
+  const requested = input.code ? normalizeReferralCode(input.code) : "";
+  if (requested && (requested.length < 4 || requested.length > 20)) {
+    throw new Error("Custom code must be 4–20 characters (letters, numbers, - or _).");
+  }
+
+  let attempts = 0;
+  let codeText = requested || suggestCustomCode(profile.name, input.clientName);
+  for (;;) {
+    try {
+      const record = await createPromoterCode({
+        code: codeText,
+        promoterId: profile.id,
+        promoterName: profile.name,
+        promoterEmail: profile.email,
+        campaignName: input.clientName?.trim()
+          ? `Custom code for ${input.clientName.trim()}`
+          : `Custom client code by ${profile.name}`,
+        productScope: input.productScope || "all",
+        commissionType: "percentage",
+        commissionRate: split.commissionPct,
+        buyerDiscountType: "percentage",
+        buyerDiscountValue: split.buyerDiscountPct,
+        maxUses: input.maxUses ?? null,
+        expiresAt: input.expiresAt || null,
+        createdByEmail: profile.email,
+        codeKind: "referral",
+        codeOrigin: "custom",
+        allocationPct,
+        clientName: input.clientName,
+        clientEmail: input.clientEmail,
+        rejectIfExists: true,
+      });
+      return { code: record, allocationPct, commissionPct: split.commissionPct };
+    } catch (err) {
+      // Auto-generated codes retry on collision; user-chosen codes report it.
+      if (requested || attempts >= 4 || !(err instanceof Error) || !err.message.includes("already taken")) throw err;
+      attempts += 1;
+      codeText = suggestCustomCode(profile.name, input.clientName);
+    }
+  }
+}
+
+/**
+ * Admin: set a partner's referral allocation (null/0 = default 20%). The partner's default code
+ * follows the new allocation when it gives no client discount; issued custom codes keep their terms.
+ */
+export async function setPartnerReferralAllocation(input: {
+  email: string;
+  name?: string;
+  allocationPct: number | null;
+}): Promise<number> {
+  const pct = input.allocationPct && input.allocationPct > 0 ? round2(input.allocationPct) : 0;
+  if (pct > 100) throw new Error("Referral allocation cannot exceed 100%.");
+  const dashboard = await getPromoterDashboardByEmail(input.email, input.name, "partner");
+  await updatePromoterProfileById(dashboard.profile.id, { commissionAllocationPct: pct, role: "partner" });
+
+  const effective = pct > 0 ? pct : PARTNER_REFERRAL_ALLOCATION_PCT;
+  const defaultCode = dashboard.codes.find(
+    (c) => c.code === normalizeReferralCode(dashboard.profile.referralCode) && c.codeOrigin !== "custom"
+  );
+  if (defaultCode && !defaultCode.id.startsWith("sp-") && Number(defaultCode.buyerDiscountValue || 0) === 0) {
+    await getAdminFirestore()
+      .collection(CODES_COLLECTION)
+      .doc(defaultCode.id)
+      .set(
+        { commissionRate: effective, allocationPct: effective, updatedAt: new Date().toISOString() },
+        { merge: true }
+      );
+    await getAdminFirestore()
+      .collection(PROMOTERS_COLLECTION)
+      .doc(dashboard.profile.id)
+      .set({ defaultCommissionRate: effective, buyerDiscountPct: 0 }, { merge: true });
+  }
+  return effective;
+}
+
+/** Pause/resume a custom code — only its owner may do this, and only for custom codes. */
+export async function setOwnCustomCodeActive(ownerEmail: string, codeId: string, active: boolean): Promise<void> {
+  const db = getAdminFirestore();
+  const ref = db.collection(CODES_COLLECTION).doc(codeId);
+  const doc = await ref.get();
+  const data = doc.data() as PromoterCodeRecord | undefined;
+  if (!doc.exists || !data) throw new Error("Code not found.");
+  if ((data.promoterEmail || "").toLowerCase() !== ownerEmail.trim().toLowerCase()) {
+    throw new Error("You can only manage your own codes.");
+  }
+  if (data.codeOrigin !== "custom") throw new Error("Only custom client codes can be paused here.");
+  await ref.set({ active, status: active ? "active" : "paused", updatedAt: new Date().toISOString() }, { merge: true });
+}
+
+/**
+ * Called when an account is created: guarantees the person has a referral profile
+ * and a default personal referral code. Never throws.
+ */
+export async function ensureDefaultReferralAccount(input: {
+  email: string;
+  name?: string;
+  role?: string;
+}): Promise<PromoterProfile | null> {
+  try {
+    const email = (input.email || "").trim().toLowerCase();
+    if (!email || !email.includes("@")) return null;
+    const r = (input.role || "").toLowerCase();
+    const role: PromoterRole = r.startsWith("partner")
+      ? "partner"
+      : r === "customer"
+      ? "customer"
+      : ["admin", "sccg-admin", "sccg-staff", "project-admin"].includes(r)
+      ? "staff"
+      : "candidate";
+
+    const existing = await getAdminFirestore()
+      .collection(PROMOTERS_COLLECTION)
+      .where("email", "==", email)
+      .limit(1)
+      .get()
+      .catch(() => null);
+    if (existing && !existing.empty) {
+      const current = existing.docs[0].data() as PromoterProfile & { deleted?: boolean };
+      if (!current.deleted) {
+        const code = current.referralCode ? normalizeReferralCode(current.referralCode) : "";
+        const codeSnap = code
+          ? await getAdminFirestore().collection(CODES_COLLECTION).where("code", "==", code).limit(1).get().catch(() => null)
+          : null;
+        if (codeSnap && !codeSnap.empty) return { ...current, id: existing.docs[0].id };
+        // Keep admin-tuned settings; only re-create the missing default code.
+        return await createOrUpdatePromoterProfile({ name: current.name || input.name || email, email });
+      }
+    }
+
+    // Partners: default code = no upfront client discount, full 20% commission.
+    // Others: client gets 5% off, referrer earns 10%.
+    const isPartner = role === "partner";
+    return await createOrUpdatePromoterProfile({
+      name: input.name || email.split("@")[0],
+      email,
+      role,
+      defaultCommissionType: "percentage",
+      defaultCommissionRate: isPartner ? PARTNER_REFERRAL_ALLOCATION_PCT : 10,
+      buyerDiscountPct: isPartner ? 0 : 5,
+      commissionAllocationPct: undefined,
+    });
+  } catch (err) {
+    console.warn("[referral] ensureDefaultReferralAccount failed:", err instanceof Error ? err.message : err);
+    return null;
+  }
 }
 
 // ============================================================
@@ -1434,16 +1952,28 @@ export async function getPromoterDashboardByEmail(
 
   let profile = state.promoters.find((p) => p.email.toLowerCase() === cleanEmail);
   if (!profile) {
-    profile = await createOrUpdatePromoterProfile({
-      name: name || cleanEmail.split("@")[0],
-      email: cleanEmail,
-      role,
-      defaultCommissionType: "percentage",
-      defaultCommissionRate: 10,
-      buyerDiscountPct: 5,
-    });
+    profile =
+      (await ensureDefaultReferralAccount({ email: cleanEmail, name: name || cleanEmail.split("@")[0], role })) ||
+      (await createOrUpdatePromoterProfile({
+        name: name || cleanEmail.split("@")[0],
+        email: cleanEmail,
+        role,
+        defaultCommissionType: "percentage",
+        defaultCommissionRate: 10,
+        buyerDiscountPct: 5,
+      }));
     state = await getReferralSystemData();
     profile = state.promoters.find((p) => p.email.toLowerCase() === cleanEmail) || profile;
+  }
+
+  if (role === "partner") {
+    const ownCodes = state.codes.filter(
+      (c) => c.promoterEmail.toLowerCase() === cleanEmail || c.promoterId === profile!.id
+    );
+    if (await alignPartnerDefaultCode(profile, ownCodes).catch(() => false)) {
+      state = await getReferralSystemData();
+      profile = state.promoters.find((p) => p.email.toLowerCase() === cleanEmail) || profile;
+    }
   }
 
   const codes = state.codes.filter(

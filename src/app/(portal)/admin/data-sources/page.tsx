@@ -1,3 +1,5 @@
-import SpTestPage from "@/app/(shared)/sp-test/page";
+import { redirect } from "next/navigation";
 
-export default SpTestPage;
+export default function DataSourcesPage() {
+  redirect("/admin/dashboard");
+}

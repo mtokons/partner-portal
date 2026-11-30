@@ -4,5 +4,6 @@
     "python.analysis.extraPaths": [
         "/Users/mtokons/Desktop/CodeProject/partner-portal/cv-tailor"
     ],
-    "chat.byokUtilityModelDefault": "mainAgent"
+    "chat.byokUtilityModelDefault": "mainAgent",
+    "python-envs.defaultEnvManager": "ms-python.python:system"
 }

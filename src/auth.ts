@@ -99,9 +99,8 @@ async function buildRolesForEmail(email: string, firebaseProfile?: FirebaseUserP
         roles.push("project-admin");
       }
     }
-    if (partner.onboardingStatus?.toLowerCase() === "approved" || primaryRole === "admin") {
-      partnerId = partner.id;
-    }
+    // No admin approval step: every non-suspended partner record grants its partner ID.
+    partnerId = partner.id;
     company = partner.company || firebaseProfile?.company || "";
     if (!name) name = partner.name;
     partnerType = (partner.partnerType || "individual").toLowerCase() as PartnerType;
@@ -236,6 +235,17 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
                 )
                 .catch(() => {});
             }
+
+            // Self-registered accounts get their default referral code on first sign-in (best effort).
+            import("@/lib/referral-system")
+              .then((m) =>
+                m.ensureDefaultReferralAccount({
+                  email,
+                  name: rolesInfo.name || decodedToken.name || profile?.displayName || email.split("@")[0],
+                  role: effectivePrimary,
+                })
+              )
+              .catch(() => {});
 
             return {
               id: decodedToken.uid,

@@ -3,6 +3,7 @@ import { getEffectiveSession } from "@/lib/effective-user";
 import type { SessionUser } from "@/types";
 import { getPartnerByEmail, getProducts } from "@/lib/sharepoint";
 import { getEurToRate } from "@/lib/currency";
+import { getPartnerReferralAllocationByEmail } from "@/lib/referral-system";
 import MarketplaceClient from "./MarketplaceClient";
 
 export default async function PartnerMarketplacePage() {
@@ -16,6 +17,7 @@ export default async function PartnerMarketplacePage() {
   const rate = secCur !== "EUR" ? await getEurToRate(secCur) : 1;
 
   const allProducts = await getProducts();
+  const commissionPct = user.email ? await getPartnerReferralAllocationByEmail(user.email) : 20;
 
   const downloads = allProducts.filter(
     (p) => (p.category === "partner-downloads" || p.contentType) && p.isAvailable !== false
@@ -37,6 +39,7 @@ export default async function PartnerMarketplacePage() {
       secCur={secCur}
       rate={rate}
       isAdmin={isAdmin}
+      commissionPct={commissionPct}
     />
   );
 }

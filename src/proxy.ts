@@ -86,6 +86,11 @@ export default auth((req: NextAuthRequest) => {
     return NextResponse.next();
   }
 
+  // --- Own account pages (e.g. change password) are available to every signed-in user ---
+  if (pathname === "/account" || pathname.startsWith("/account/")) {
+    return NextResponse.next();
+  }
+
   // --- Console-based access control ---
   const routePolicy = getPolicyForPath(pathname);
   if (routePolicy) {

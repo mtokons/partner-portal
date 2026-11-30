@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { requirePartnerProfile } from "@/lib/partner-account";
 import { getEffectiveSession } from "@/lib/effective-user";
 import type { SessionUser } from "@/types";
 import { getPartnerByEmail, getB2BCompanies } from "@/lib/sharepoint";
@@ -21,8 +22,7 @@ export default async function PartnerB2BPage() {
   const isSuperAdmin =
     hasAdminRole &&
     (superAdminEmails.length === 0 || superAdminEmails.includes((user.email || "").toLowerCase()));
-  const partner = await getPartnerByEmail(user.email!);
-  if (!partner) redirect("/partner-pending");
+  const partner = await requirePartnerProfile(user);
 
   const [myCompanies, allCompanies] = await Promise.all([
     getB2BCompanies(partner.id),

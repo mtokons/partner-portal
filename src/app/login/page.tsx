@@ -65,7 +65,7 @@ function LoginContent() {
               router.refresh();
               return;
             }
-            setError(sessionResult.error || "User Error: Account is pending administrator approval or inactive.");
+            setError(sessionResult.error || "User Error: Your account is inactive. Please contact SCCG support.");
             setLoading(false);
             return;
           }

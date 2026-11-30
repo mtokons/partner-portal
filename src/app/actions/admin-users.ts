@@ -12,6 +12,42 @@ function generateTempPassword(): string {
   return out + "!1";
 }
 
+async function ensureApprovedPartnerProfile(data: {
+  email: string;
+  name: string;
+  company: string;
+}): Promise<void> {
+  const { approvePartnerOnboarding, createPartner, getPartnerByEmail } = await import("@/lib/sharepoint");
+  const existing = await getPartnerByEmail(data.email);
+
+  if (existing) {
+    if (existing.status !== "active" || existing.onboardingStatus !== "approved") {
+      await approvePartnerOnboarding(existing.id);
+      const approved = await getPartnerByEmail(data.email);
+      if (approved?.status !== "active" || approved.onboardingStatus !== "approved") {
+        throw new Error("Could not approve the partner profile.");
+      }
+    }
+    return;
+  }
+
+  const created = await createPartner({
+    name: data.name,
+    email: data.email,
+    passwordHash: "",
+    role: "partner",
+    status: "active",
+    company: data.company,
+    phone: "",
+    partnerType: "individual",
+    commissionTier: "standard",
+    onboardingStatus: "approved",
+  });
+  if (!created?.id) {
+    throw new Error("Could not create the partner profile.");
+  }
+}
+
 export async function createSystemUserAction(data: {
   email: string;
   displayName: string;
@@ -24,6 +60,14 @@ export async function createSystemUserAction(data: {
     const emailNorm = data.email.toLowerCase().trim();
     if (!emailNorm || !data.displayName.trim()) {
       return { success: false, error: "Name and email are required." };
+    }
+
+    if (data.role === "partner") {
+      await ensureApprovedPartnerProfile({
+        email: emailNorm,
+        name: data.displayName.trim(),
+        company: data.company?.trim() || "",
+      });
     }
 
     const tempPassword = generateTempPassword();
@@ -87,6 +131,9 @@ export async function createSystemUserAction(data: {
         console.warn("[admin-users] Candidate sync non-fatal warning:", syncErr);
       }
     }
+
+    const { ensureDefaultReferralAccount } = await import("@/lib/referral-system");
+    await ensureDefaultReferralAccount({ email: emailNorm, name: data.displayName.trim(), role: data.role });
 
     return { success: true, password: tempPassword };
   } catch (err: any) {
@@ -339,6 +386,13 @@ export async function updateUserRoleAction(data: {
     if (!before) {
       payload.status = "active";
       payload.createdAt = new Date().toISOString();
+    }
+    if (role === "partner") {
+      await ensureApprovedPartnerProfile({
+        email: emailNorm,
+        name: data.displayName?.trim() || String(before?.displayName || emailNorm.split("@")[0]),
+        company: data.company?.trim() || String(before?.company || ""),
+      });
     }
     if (docRef) {
       await docRef.set(payload, { merge: true });

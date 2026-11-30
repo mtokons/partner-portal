@@ -51,7 +51,7 @@ import {
 interface Props {
   initialData: ReferralSystemState;
   catalogItems?: Array<{ id: string; title: string; price: number }>;
-  defaultTab?: "overview" | "promoters" | "codes" | "conversions" | "payouts";
+  defaultTab?: "overview" | "promoters" | "codes" | "custom" | "conversions" | "payouts";
 }
 
 export default function ReferralSystemAdminClient({
@@ -60,7 +60,7 @@ export default function ReferralSystemAdminClient({
   defaultTab = "overview",
 }: Props) {
   const [data, setData] = useState<ReferralSystemState>(initialData);
-  const [activeTab, setActiveTab] = useState<"overview" | "promoters" | "codes" | "conversions" | "payouts">(defaultTab);
+  const [activeTab, setActiveTab] = useState<"overview" | "promoters" | "codes" | "custom" | "conversions" | "payouts">(defaultTab);
   const [search, setSearch] = useState("");
   const [isPending, startTransition] = useTransition();
   const [toast, setToast] = useState<string | null>(null);
@@ -73,6 +73,7 @@ export default function ReferralSystemAdminClient({
   const [editingPayout, setEditingPayout] = useState<ReferralPayoutRequest | null>(null);
 
   const [newPromoterForm, setNewPromoterForm] = useState({
+    codeKind: "referral" as "referral" | "promo",
     promoterName: "",
     promoterEmail: "",
     promoterPhone: "",
@@ -118,6 +119,7 @@ export default function ReferralSystemAdminClient({
   const handleCreatePromoterCode = () => {
     startTransition(async () => {
       const res = await createPromoterWithCodeAction({
+        codeKind: newPromoterForm.codeKind,
         promoterName: newPromoterForm.promoterName,
         promoterEmail: newPromoterForm.promoterEmail,
         promoterPhone: newPromoterForm.promoterPhone,
@@ -137,7 +139,11 @@ export default function ReferralSystemAdminClient({
         const fresh = await fetchReferralAdminDataAction();
         setData(fresh);
         setShowCreateModal(false);
-        notify(`Promoter code ${res.codeRecord?.code} created for ${res.profile?.name}!`);
+        notify(
+          newPromoterForm.codeKind === "promo"
+            ? `Promotion code ${res.codeRecord?.code} is live.`
+            : `Promoter code ${res.codeRecord?.code} created for ${res.profile?.name}!`
+        );
       } else {
         notify(res.error || "Failed to create promoter code.");
       }
@@ -213,6 +219,11 @@ export default function ReferralSystemAdminClient({
         defaultCommissionType: editingPromoter.defaultCommissionType,
         defaultCommissionRate: Number(editingPromoter.defaultCommissionRate) || 0,
         buyerDiscountPct: Number(editingPromoter.buyerDiscountPct) || 0,
+        // 0 = automatic (partner tier margin / default commission + discount)
+        commissionAllocationPct:
+          editingPromoter.commissionAllocationPct !== undefined && String(editingPromoter.commissionAllocationPct) !== ""
+            ? Number(editingPromoter.commissionAllocationPct)
+            : 0,
         payoutMethod: editingPromoter.payoutMethod,
         payoutAccountDetails: editingPromoter.payoutAccountDetails,
         active: editingPromoter.active,
@@ -393,6 +404,24 @@ export default function ReferralSystemAdminClient({
       c.campaignName.toLowerCase().includes(q)
   );
 
+  // Custom client codes issued by partners/referrers from their own console
+  const customCodes = filteredCodes.filter((c) => c.codeOrigin === "custom");
+  const customCodeStats = customCodes.map((c) => {
+    const convs = data.conversions.filter(
+      (cv) => cv.code === c.code && cv.status !== "cancelled" && cv.status !== "rejected"
+    );
+    const allocation = c.allocationPct ?? c.commissionRate + (c.buyerDiscountType === "percentage" ? c.buyerDiscountValue : 0);
+    return {
+      code: c,
+      allocation,
+      reductionPct: Math.max(0, Math.round((allocation - c.commissionRate) * 100) / 100),
+      revenueEur: convs.reduce((s, cv) => s + cv.finalPaidEur, 0),
+      discountGivenEur: convs.reduce((s, cv) => s + (cv.referralDiscountEur ?? cv.buyerDiscountEur), 0),
+      commissionEur: convs.reduce((s, cv) => s + cv.commissionEarnedEur, 0),
+      orders: convs.length,
+    };
+  });
+  const customIssuers = new Set(customCodes.map((c) => c.promoterEmail)).size;
   return (
     <div className="space-y-6">
       {toast && (
@@ -487,6 +516,7 @@ export default function ReferralSystemAdminClient({
             { id: "overview", label: "Overview & Leaderboard", icon: TrendingUp },
             { id: "promoters", label: `Promoter Accounts & Wallets (${data.promoters.length})`, icon: Users },
             { id: "codes", label: `Promo & Referral Codes (${data.codes.length})`, icon: Tag },
+            { id: "custom", label: `Custom Code Activity (${data.codes.filter((c) => c.codeOrigin === "custom").length})`, icon: Sparkles },
             { id: "conversions", label: `Product & Service Sales (${data.conversions.length})`, icon: BadgePercent },
             { id: "payouts", label: `Commission Payout Queue (${data.payoutRequests.length})`, icon: Wallet },
           ].map((t) => {
@@ -885,6 +915,27 @@ export default function ReferralSystemAdminClient({
                       <span className="rounded-lg bg-slate-900 px-2.5 py-1 font-mono text-xs font-black text-amber-400">
                         {c.code}
                       </span>
+                      <div className="mt-1">
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            c.codeKind === "promo"
+                              ? "bg-amber-500/15 text-amber-700"
+                              : c.codeOrigin === "custom"
+                              ? "bg-fuchsia-500/15 text-fuchsia-700"
+                              : c.codeOrigin === "default"
+                              ? "bg-indigo-500/15 text-indigo-700"
+                              : "bg-slate-500/15 text-slate-600"
+                          }`}
+                        >
+                          {c.codeKind === "promo"
+                            ? "Promo"
+                            : c.codeOrigin === "custom"
+                            ? "Custom referral"
+                            : c.codeOrigin === "default"
+                            ? "Default referral"
+                            : "Referral"}
+                        </span>
+                      </div>
                     </td>
                     <td className="px-4 py-3">
                       <div className="font-bold">{c.promoterName}</div>
@@ -956,6 +1007,114 @@ export default function ReferralSystemAdminClient({
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: CUSTOM CODE ACTIVITY */}
+      {activeTab === "custom" && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {[
+              { label: "Custom codes issued", value: String(customCodes.length), tone: "from-fuchsia-500 to-pink-500" },
+              { label: "Partners issuing codes", value: String(customIssuers), tone: "from-indigo-500 to-sky-500" },
+              {
+                label: "Client discount given",
+                value: `€${customCodeStats.reduce((s, r) => s + r.discountGivenEur, 0).toFixed(2)}`,
+                tone: "from-amber-500 to-orange-500",
+              },
+              {
+                label: "Sales via custom codes",
+                value: `€${customCodeStats.reduce((s, r) => s + r.revenueEur, 0).toFixed(2)}`,
+                tone: "from-emerald-500 to-teal-500",
+              },
+            ].map((k) => (
+              <div key={k.label} className="relative overflow-hidden rounded-2xl border bg-card p-4 shadow-sm">
+                <div className={`absolute inset-x-0 top-0 h-1 bg-gradient-to-r ${k.tone}`} />
+                <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">{k.label}</p>
+                <p className="mt-1 text-2xl font-black text-foreground">{k.value}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="rounded-2xl border bg-card shadow-sm overflow-hidden">
+            <div className="border-b px-5 py-4">
+              <h3 className="text-base font-bold">Custom Client Codes Created by Partners &amp; Referrers</h3>
+              <p className="text-xs text-muted-foreground">
+                Each custom code takes the client discount out of the issuer&apos;s own allocation, so their commission on
+                those purchases is reduced by the same %. Every creation/pause is also written to the Activity Log.
+              </p>
+            </div>
+            {customCodeStats.length === 0 ? (
+              <div className="p-8 text-center text-xs text-muted-foreground">No custom codes have been created yet.</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-muted/60 text-left font-bold">
+                    <tr>
+                      <th className="px-4 py-3">Created</th>
+                      <th className="px-4 py-3">Issued by</th>
+                      <th className="px-4 py-3">Code</th>
+                      <th className="px-4 py-3">For client</th>
+                      <th className="px-4 py-3 text-right">Client discount</th>
+                      <th className="px-4 py-3 text-right">Allocation</th>
+                      <th className="px-4 py-3 text-right">Issuer commission</th>
+                      <th className="px-4 py-3 text-right">Uses</th>
+                      <th className="px-4 py-3 text-right">Sales / Commission</th>
+                      <th className="px-4 py-3">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {customCodeStats.map(({ code: c, allocation, reductionPct, revenueEur, commissionEur, orders }) => (
+                      <tr key={c.id} className="hover:bg-muted/30">
+                        <td className="px-4 py-3 whitespace-nowrap">{c.createdAt.slice(0, 10)}</td>
+                        <td className="px-4 py-3">
+                          <div className="font-bold">{c.promoterName}</div>
+                          <div className="text-[10px] text-muted-foreground">{c.promoterEmail}</div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className="rounded-lg bg-slate-900 px-2.5 py-1 font-mono text-xs font-black text-fuchsia-300">
+                            {c.code}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-medium">{c.clientName || "—"}</div>
+                          {c.clientEmail && <div className="text-[10px] text-muted-foreground">{c.clientEmail}</div>}
+                        </td>
+                        <td className="px-4 py-3 text-right font-bold text-fuchsia-600">{c.buyerDiscountValue}%</td>
+                        <td className="px-4 py-3 text-right">{allocation}%</td>
+                        <td className="px-4 py-3 text-right">
+                          <span className="font-bold text-emerald-600">{c.commissionRate}%</span>
+                          <span className="ml-1 text-[10px] font-semibold text-rose-600">(−{reductionPct}%)</span>
+                        </td>
+                        <td className="px-4 py-3 text-right font-semibold">
+                          {c.usesCount}
+                          {c.maxUses ? ` / ${c.maxUses}` : ""}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="font-bold">€{revenueEur.toFixed(2)}</div>
+                          <div className="text-[10px] text-emerald-600">
+                            €{commissionEur.toFixed(2)} · {orders} order{orders === 1 ? "" : "s"}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              c.active ? "bg-emerald-500/15 text-emerald-600" : "bg-amber-500/15 text-amber-600"
+                            }`}
+                          >
+                            {c.active ? "Active" : "Paused"}
+                          </span>
+                          {c.expiresAt && (
+                            <div className="mt-1 text-[10px] text-muted-foreground">Exp. {c.expiresAt.slice(0, 10)}</div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1187,14 +1346,41 @@ export default function ReferralSystemAdminClient({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
           <div className="w-full max-w-xl rounded-3xl border bg-card p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b pb-3">
-              <h3 className="text-lg font-bold">Register Promoter &amp; Assign Referral Code</h3>
+              <h3 className="text-lg font-bold">
+                {newPromoterForm.codeKind === "promo" ? "Create SCCG Promotion Code" : "Register Promoter & Assign Referral Code"}
+              </h3>
               <button onClick={() => setShowCreateModal(false)} className="text-xs font-bold text-muted-foreground">
                 Close ✕
               </button>
             </div>
 
+            <div className="grid grid-cols-2 gap-2 rounded-2xl bg-muted/50 p-1 text-xs font-bold">
+              {([
+                { id: "referral", label: "Referral code", hint: "Promoter earns commission" },
+                { id: "promo", label: "Promotion code", hint: "SCCG discount, no commission" },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setNewPromoterForm((f) => ({ ...f, codeKind: opt.id }))}
+                  className={`rounded-xl px-3 py-2 text-left transition ${
+                    newPromoterForm.codeKind === opt.id ? "bg-card shadow text-foreground" : "text-muted-foreground"
+                  }`}
+                >
+                  {opt.label}
+                  <span className="block text-[10px] font-medium text-muted-foreground">{opt.hint}</span>
+                </button>
+              ))}
+            </div>
+            {newPromoterForm.codeKind === "promo" && (
+              <p className="rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">
+                Promotion codes are entered in the checkout&apos;s <strong>Promo code</strong> field and apply to the original
+                price. Customers can still add a referral code on top — it applies to the promo-discounted price.
+              </p>
+            )}
+
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
-              <div>
+              <div className={newPromoterForm.codeKind === "promo" ? "hidden" : ""}>
                 <label className="font-semibold text-muted-foreground">Promoter Full Name *</label>
                 <input
                   type="text"
@@ -1204,7 +1390,7 @@ export default function ReferralSystemAdminClient({
                   className="mt-1 h-9 w-full rounded-xl border bg-background px-3"
                 />
               </div>
-              <div>
+              <div className={newPromoterForm.codeKind === "promo" ? "hidden" : ""}>
                 <label className="font-semibold text-muted-foreground">Promoter Account Email *</label>
                 <input
                   type="email"
@@ -1224,7 +1410,7 @@ export default function ReferralSystemAdminClient({
                   className="mt-1 h-9 w-full rounded-xl border bg-background px-3 font-mono font-bold uppercase"
                 />
               </div>
-              <div>
+              <div className={newPromoterForm.codeKind === "promo" ? "hidden" : ""}>
                 <label className="font-semibold text-muted-foreground">Promoter Type</label>
                 <select
                   value={newPromoterForm.promoterRole}
@@ -1262,7 +1448,7 @@ export default function ReferralSystemAdminClient({
                   className="mt-1 h-9 w-full rounded-xl border bg-background px-3"
                 />
               </div>
-              <div>
+              <div className={newPromoterForm.codeKind === "promo" ? "hidden" : ""}>
                 <label className="font-semibold text-muted-foreground">Promoter Commission Type</label>
                 <select
                   value={newPromoterForm.commissionType}
@@ -1274,7 +1460,7 @@ export default function ReferralSystemAdminClient({
                   <option value="fixed_bdt">Fixed BDT (৳) per Sale</option>
                 </select>
               </div>
-              <div>
+              <div className={newPromoterForm.codeKind === "promo" ? "hidden" : ""}>
                 <label className="font-semibold text-muted-foreground">Promoter Commission Value</label>
                 <input
                   type="number"
@@ -1304,7 +1490,7 @@ export default function ReferralSystemAdminClient({
                   className="mt-1 h-9 w-full rounded-xl border bg-background px-3 font-bold"
                 />
               </div>
-              <div>
+              <div className={newPromoterForm.codeKind === "promo" ? "hidden" : ""}>
                 <label className="font-semibold text-muted-foreground">Promoter Payout Method</label>
                 <select
                   value={newPromoterForm.payoutMethod}
@@ -1318,7 +1504,7 @@ export default function ReferralSystemAdminClient({
                   <option value="wallet_credit">Portal Wallet Credit</option>
                 </select>
               </div>
-              <div>
+              <div className={newPromoterForm.codeKind === "promo" ? "hidden" : ""}>
                 <label className="font-semibold text-muted-foreground">Payout Account Number / Details</label>
                 <input
                   type="text"
@@ -1339,7 +1525,11 @@ export default function ReferralSystemAdminClient({
                 disabled={isPending}
                 className="rounded-xl bg-amber-500 px-5 py-2 text-xs font-extrabold text-slate-950 hover:bg-amber-400"
               >
-                {isPending ? "Creating..." : "Create Promoter & Activate Code"}
+                {isPending
+                  ? "Creating..."
+                  : newPromoterForm.codeKind === "promo"
+                  ? "Create Promotion Code"
+                  : "Create Promoter & Activate Code"}
               </button>
             </div>
           </div>
@@ -1573,6 +1763,26 @@ export default function ReferralSystemAdminClient({
                   }
                   className="mt-1 h-9 w-full rounded-xl border bg-background px-3 font-bold"
                 />
+              </div>
+              <div>
+                <label className="font-semibold text-muted-foreground">Custom Code Allocation (%)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  placeholder="Auto (partner tier margin)"
+                  value={editingPromoter.commissionAllocationPct || ""}
+                  onChange={(e) =>
+                    setEditingPromoter({
+                      ...editingPromoter,
+                      commissionAllocationPct: e.target.value === "" ? undefined : Number(e.target.value),
+                    })
+                  }
+                  className="mt-1 h-9 w-full rounded-xl border bg-background px-3 font-bold"
+                />
+                <p className="mt-1 text-[10px] text-muted-foreground">
+                  Max client discount this promoter can give on custom codes. Their commission = allocation − discount.
+                </p>
               </div>
               <div>
                 <label className="font-semibold text-muted-foreground">Payout Method</label>

@@ -15,14 +15,43 @@ import { verifyPin } from "@/lib/pin";
 import { sendEmailViaGraph } from "@/lib/email";
 import { revalidatePath } from "next/cache";
 import type { SccgCard } from "@/types";
-import { validatePromoterCode, recordPromoterConversion } from "@/lib/referral-system";
+import { quoteCheckoutDiscounts, recordPromoterConversion, recordPromoCodeUse, ensureDefaultReferralAccount } from "@/lib/referral-system";
+import { round2 as round2Eur } from "@/lib/referral-pricing";
 
-export async function validatePromoCodeForCheckoutAction(
-  code: string,
-  orderAmountEur: number,
-  productId?: string
-) {
-  return validatePromoterCode(code, orderAmountEur, productId, 130);
+function publicCodeResult(r: Awaited<ReturnType<typeof quoteCheckoutDiscounts>>["promo"]) {
+  if (!r) return null;
+  return {
+    valid: r.valid,
+    error: r.error,
+    code: r.code,
+    codeKind: r.codeKind,
+    promoterName: r.promoterName,
+    campaignName: r.codeRecord?.campaignName || "",
+    discountType: r.codeRecord?.buyerDiscountType || "none",
+    discountValue: r.codeRecord?.buyerDiscountValue || 0,
+  };
+}
+
+/**
+ * Quote promo + referral codes for checkout. Promo applies to the original price,
+ * the referral code applies to the promo-discounted price.
+ */
+export async function quoteCheckoutCodesAction(input: {
+  subtotalEur: number;
+  promoCode?: string;
+  referralCode?: string;
+  productId?: string;
+  buyerEmail?: string;
+  eurToBdt?: number;
+}) {
+  const session = await getEffectiveSession();
+  const buyerEmail = input.buyerEmail || session?.user?.email || undefined;
+  const quote = await quoteCheckoutDiscounts({ ...input, buyerEmail, eurToBdt: input.eurToBdt || 130 });
+  return {
+    promo: publicCodeResult(quote.promo),
+    referral: publicCodeResult(quote.referral),
+    pricing: quote.pricing,
+  };
 }
 
 const MAX_GIFT_CARD_PIN_ATTEMPTS = 5;
@@ -92,6 +121,7 @@ export async function createDirectOrderAction(data: {
   giftCardCode?: string;
   giftCardPin?: string;
   promoCode?: string;
+  referralCode?: string;
   requestId?: string;
 }) {
   const session = await getEffectiveSession();
@@ -122,21 +152,32 @@ export async function createDirectOrderAction(data: {
   const subtotal = data.items.reduce((s, i) => s + i.quantity * i.unitPrice, 0);
   const now = new Date().toISOString();
 
-  // Promo / Referral code validation
-  let promoDiscountEur = 0;
-  let validatedPromo: Awaited<ReturnType<typeof validatePromoterCode>> | null = null;
-  if (data.promoCode?.trim()) {
-    const check = await validatePromoterCode(
-      data.promoCode.trim(),
-      subtotal,
-      data.items[0]?.productId,
-      data.liveRate || 130
-    );
-    if (check.valid) {
-      validatedPromo = check;
-      promoDiscountEur = check.buyerDiscountEur;
-    }
+  // Promo code (on original price) + referral code (on promo-discounted price)
+  const buyerEmailForCodes = (data.customerEmail || "").trim().toLowerCase();
+  let quote = await quoteCheckoutDiscounts({
+    subtotalEur: subtotal,
+    promoCode: data.promoCode,
+    referralCode: data.referralCode,
+    productId: data.items[0]?.productId,
+    buyerEmail: buyerEmailForCodes,
+    eurToBdt: data.liveRate || 130,
+  });
+  // Older clients send every code in `promoCode`; route a referral code to the referral slot.
+  if (!data.referralCode?.trim() && data.promoCode?.trim() && quote.promo && !quote.promo.valid) {
+    const asReferral = await quoteCheckoutDiscounts({
+      subtotalEur: subtotal,
+      referralCode: data.promoCode,
+      productId: data.items[0]?.productId,
+      buyerEmail: buyerEmailForCodes,
+      eurToBdt: data.liveRate || 130,
+    });
+    if (asReferral.referral?.valid) quote = asReferral;
   }
+  const validatedPromoCode = quote.promo?.valid ? quote.promo : null;
+  const validatedPromo = quote.referral?.valid ? quote.referral : null;
+  const promoCodeDiscountEur = quote.pricing.promoDiscountEur;
+  const referralDiscountEur = quote.pricing.referralDiscountEur;
+  const promoDiscountEur = round2Eur(promoCodeDiscountEur + referralDiscountEur);
 
   // Gift card validation (deduction is applied after the order is created)
   let giftCard: SccgCard | null = null;
@@ -261,6 +302,9 @@ export async function createDirectOrderAction(data: {
       } catch (candErr) {
         console.warn("Could not sync candidate record for new customer:", candErr);
       }
+
+      // 4. Every new account gets its own default referral code
+      await ensureDefaultReferralAccount({ email: cleanEmail, name: data.customerName.trim(), role: "customer" });
     }
   } catch (userErr) {
     if (userErr instanceof Error && userErr.message.includes("already registered")) {
@@ -306,7 +350,8 @@ export async function createDirectOrderAction(data: {
       `Payment Timing: ${isPayLater ? "Pay Later (Request Submitted - Representative will contact soon)" : "Pay Now (Representative will verify and contact soon)"}`,
       `Payment Plan: ${planDescription}`,
       `Payment Channel: ${channelDescription}`,
-      ...(validatedPromo ? [`Promoter / Referral Code: ${validatedPromo.code} (Promoter: ${validatedPromo.promoterName} <${validatedPromo.promoterEmail}>, Buyer Discount: -€${promoDiscountEur.toFixed(2)}, Promoter Commission: €${validatedPromo.promoterCommissionEur.toFixed(2)} / ৳${validatedPromo.promoterCommissionBdt})`] : []),
+      ...(validatedPromoCode ? [`Promo Code: ${validatedPromoCode.code} (Discount on original price: -€${promoCodeDiscountEur.toFixed(2)})`] : []),
+      ...(validatedPromo ? [`Promoter / Referral Code: ${validatedPromo.code} (Promoter: ${validatedPromo.promoterName} <${validatedPromo.promoterEmail}>, Buyer Discount: -€${referralDiscountEur.toFixed(2)}${validatedPromoCode ? " on promo-discounted price" : ""}, Promoter Commission: €${quote.pricing.commissionEur.toFixed(2)} / ৳${quote.pricing.commissionBdt} — payable after payment verification)`] : []),
       ...(giftCard ? [`Gift Card Applied: ${giftCard.cardNumber} (-€${giftCardDiscount.toFixed(2)} of subtotal €${subtotal.toFixed(2)})${coveredByGiftCard ? " — order fully covered by gift card" : ""}`] : []),
       `Payment Reference / TrxID: ${isPayLater ? "N/A (Pay Later Reservation)" : trimmedReference || "N/A"}`,
       `Payment Status: ${isPayLater ? "Pending Representative Contact & Invoice" : "Pending Admin Verification"}`,
@@ -361,7 +406,10 @@ export async function createDirectOrderAction(data: {
     }
   }
 
-  // 2.2 Record Promoter / Referral Conversion & Commission
+  // 2.2 Record Promo usage + Referral Conversion (commission stays pending until payment is verified)
+  if (validatedPromoCode) {
+    await recordPromoCodeUse(validatedPromoCode.code);
+  }
   if (validatedPromo && validatedPromo.valid) {
     try {
       await recordPromoterConversion({
@@ -374,8 +422,12 @@ export async function createDirectOrderAction(data: {
         productId: data.items[0]?.productId || "marketplace",
         productName: data.items.map((i) => i.productName).join(", "),
         orderAmountEur: subtotal,
+        promoCode: validatedPromoCode?.code,
+        promoDiscountEur: promoCodeDiscountEur,
         paymentGateway: channelDescription,
         conversionRate: data.liveRate || 130,
+        // Coin / fully gift-card covered orders are already paid.
+        status: isCoinPayment || coveredByGiftCard ? "approved" : "pending",
       });
     } catch (refErr) {
       console.warn("Promoter conversion log failed:", refErr);

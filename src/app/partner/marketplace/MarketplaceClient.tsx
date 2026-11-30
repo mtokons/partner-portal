@@ -208,6 +208,8 @@ interface Props {
   secCur: string;
   rate: number;
   isAdmin?: boolean;
+  /** Partner's referral commission share (%) earned on the client price. */
+  commissionPct?: number;
 }
 
 type Tab = "downloads" | "all-products";
@@ -231,7 +233,7 @@ function parseIncludes(tags: string[]): { includes: string[]; badges: string[] }
   return { includes, badges };
 }
 
-export default function MarketplaceClient({ downloads, allServices, secCur, rate, isAdmin }: Props) {
+export default function MarketplaceClient({ downloads, allServices, secCur, rate, isAdmin, commissionPct = 20 }: Props) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<Tab>("all-products");
   const [categoryFilter, setCategoryFilter] = useState<string>("All");
@@ -344,7 +346,7 @@ export default function MarketplaceClient({ downloads, allServices, secCur, rate
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                       {products.map((p) => (
-                        <ServiceCard key={p.id} product={p} secCur={secCur} rate={rate} colors={colors} />
+                        <ServiceCard key={p.id} product={p} secCur={secCur} rate={rate} colors={colors} commissionPct={commissionPct} />
                       ))}
                     </div>
                   </div>
@@ -364,6 +366,7 @@ export default function MarketplaceClient({ downloads, allServices, secCur, rate
                   secCur={secCur}
                   rate={rate}
                   colors={WORKFLOW_COLORS[p.category]}
+                  commissionPct={commissionPct}
                 />
               ))}
               {(displayProducts ?? []).length === 0 && (
@@ -737,9 +740,10 @@ interface ServiceCardProps {
   secCur: string;
   rate: number;
   colors?: { bg: string; text: string; border: string };
+  commissionPct: number;
 }
 
-function ServiceCard({ product: p, secCur, rate, colors }: ServiceCardProps) {
+function ServiceCard({ product: p, secCur, rate, colors, commissionPct }: ServiceCardProps) {
   const { includes, badges } = parseIncludes(p.tags ?? []);
 
   // Build implicit "what's included" from structured fields if no explicit includes tags
@@ -820,19 +824,20 @@ function ServiceCard({ product: p, secCur, rate, colors }: ServiceCardProps) {
         {/* Spacer */}
         <div className="flex-1" />
 
-        {/* Pricing footer */}
+        {/* Pricing footer — partners sell at the client (retail) price and earn their referral commission */}
         <div className="pt-3 border-t border-dashed border-border/60 flex items-end justify-between gap-2">
           <div>
             <div className="flex items-center gap-1 text-xs text-muted-foreground mb-0.5">
               <Euro className="w-3 h-3" />
-              <span>Partner price</span>
+              <span>Client price</span>
             </div>
             <p className="text-lg font-black text-primary">
-              {dual(p.price, secCur, rate)}
+              {dual(p.retailPriceEur || p.price, secCur, rate)}
             </p>
-            {p.retailPriceEur > 0 && p.retailPriceEur !== p.price && (
-              <p className="text-xs text-muted-foreground line-through">
-                Retail €{p.retailPriceEur.toLocaleString("en", { minimumFractionDigits: 2 })}
+            {commissionPct > 0 && (p.retailPriceEur || p.price) > 0 && (
+              <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                Your commission ({commissionPct}%): €
+                {(((p.retailPriceEur || p.price) * commissionPct) / 100).toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </p>
             )}
           </div>

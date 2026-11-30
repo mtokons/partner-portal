@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { requirePartnerProfile } from "@/lib/partner-account";
 import Link from "next/link";
 import { getEffectiveSession } from "@/lib/effective-user";
 import type { SessionUser } from "@/types";
@@ -25,8 +26,7 @@ export default async function PartnerSupportPage() {
   if (!session?.user) redirect("/login");
 
   const user = session.user as SessionUser;
-  const partner = await getPartnerByEmail(user.email!);
-  if (!partner) redirect("/partner-pending");
+  const partner = await requirePartnerProfile(user);
 
   const tickets = await getHelpdeskTickets(partner.id);
 

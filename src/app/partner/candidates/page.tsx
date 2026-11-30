@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { requirePartnerProfile } from "@/lib/partner-account";
 import Link from "next/link";
 import { getEffectiveSession } from "@/lib/effective-user";
 import type { SessionUser } from "@/types";
@@ -20,8 +21,7 @@ export default async function CandidatesPage() {
   let secCur = "BDT";
   let partnerMargin = 15;
   if (!isAdmin) {
-    const partner = await getPartnerByEmail(user.email!);
-    if (!partner) redirect("/partner-pending");
+    const partner = await requirePartnerProfile(user);
     partnerId = partner.id;
     secCur = partner.preferredCurrency || "BDT";
     partnerMargin = partner.marginPercentage || 15;

@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   Zap, ArrowRight, Eye, EyeOff, User, Mail, Phone, Building,
-  Shield, Users, UserCheck, CheckCircle2, AlertCircle, Clock,
+  Shield, Users, UserCheck, CheckCircle2, AlertCircle,
 } from "lucide-react";
 import { firebaseAuthAction, syncCustomerCandidateAction } from "@/lib/actions";
 import { firebaseRegister, firebaseGoogleLogin, firebaseGoogleSignup, getFirebaseAuth, type FirebaseUserRole } from "@/lib/firebase-auth";
@@ -135,46 +135,21 @@ export default function RegisterPage() {
       <div className="min-h-screen flex items-center justify-center bg-[#f5f5f7] p-6">
         <div className="w-full max-w-md mx-auto">
           <div className="rounded-lg border border-[#e0e0e0] bg-white p-8 text-center shadow-sm sm:p-10">
-            <div className={`mx-auto h-16 w-16 rounded-full flex items-center justify-center mb-6 border ${
-              form.role === "customer" 
-                ? "bg-emerald-50 border-emerald-200"
-                : "bg-amber-50 border-amber-200"
-            }`}>
-              {form.role === "customer" ? (
-                <CheckCircle2 className="h-8 w-8 text-emerald-700" />
-              ) : (
-                <Clock className="h-8 w-8 text-amber-700" />
-              )}
+            <div className="mx-auto h-16 w-16 rounded-full flex items-center justify-center mb-6 border bg-emerald-50 border-emerald-200">
+              <CheckCircle2 className="h-8 w-8 text-emerald-700" />
             </div>
-            <h2 className="text-2xl font-semibold text-[#1d1d1f] mb-2">
-              {form.role === "customer" ? "Account Created!" : "Application Received!"}
-            </h2>
+            <h2 className="text-2xl font-semibold text-[#1d1d1f] mb-2">Account Created!</h2>
             <p className="text-[#7a7a7a] text-sm mb-6">
-              {form.role === "customer" ? (
-                <>
-                  A verification email has been sent to <strong className="text-[#1d1d1f]">{form.email}</strong>.
-                  Please verify your email before signing in.
-                </>
-              ) : (
-                <>
-                  Your request to join as a <strong className="text-[#1d1d1f] capitalize">{form.role}</strong> has been received.
-                  Please verify your email first, then wait for an administrator to approve your portal access.
-                </>
-              )}
+              Your <strong className="text-[#1d1d1f] capitalize">{form.role}</strong> account for{" "}
+              <strong className="text-[#1d1d1f]">{form.email}</strong> is ready. Please sign in to open your dashboard.
             </p>
-            {form.role === "customer" ? (
-              <Link
-                href="/login"
-                className="inline-flex items-center gap-2 rounded-full bg-[#0066cc] px-6 py-3 font-medium text-sm text-white transition-colors hover:bg-[#005bb5] group"
-              >
-                Go to Sign In
-                <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
-              </Link>
-            ) : (
-              <div className="text-xs text-[#7a7a7a] italic">
-                You will receive an email once your account is active.
-              </div>
-            )}
+            <Link
+              href="/login"
+              className="inline-flex items-center gap-2 rounded-full bg-[#0066cc] px-6 py-3 font-medium text-sm text-white transition-colors hover:bg-[#005bb5] group"
+            >
+              Go to Sign In
+              <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
+            </Link>
           </div>
         </div>
       </div>

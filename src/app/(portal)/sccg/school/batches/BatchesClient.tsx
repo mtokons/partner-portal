@@ -23,6 +23,7 @@ import {
   XCircle,
   Trash2,
   Edit,
+  UserPlus,
 } from "lucide-react";
 import type { BatchStatus, SchoolBatch, SchoolCourse, SchoolTeacher } from "@/types";
 import {
@@ -32,14 +33,26 @@ import {
   updateBatchAction,
   updateBatchStatusAction,
 } from "../actions";
+import StudentPaymentEnrollmentModal, {
+  type ExistingClientOption,
+} from "@/components/school/StudentPaymentEnrollmentModal";
+import { DEFAULT_EUR_TO_BDT_RATE } from "@/lib/school-finance";
 
 interface BatchesClientProps {
   initialBatches: SchoolBatch[];
   courses: SchoolCourse[];
   teachers: SchoolTeacher[];
+  existingClients?: ExistingClientOption[];
+  exchangeRate?: number;
 }
 
-export default function BatchesClient({ initialBatches, courses, teachers }: BatchesClientProps) {
+export default function BatchesClient({
+  initialBatches,
+  courses,
+  teachers,
+  existingClients = [],
+  exchangeRate = DEFAULT_EUR_TO_BDT_RATE,
+}: BatchesClientProps) {
   const searchParams = useSearchParams();
   const createCourseId = searchParams?.get("createCourseId") || "";
 
@@ -49,8 +62,11 @@ export default function BatchesClient({ initialBatches, courses, teachers }: Bat
   const [showAddModal, setShowAddModal] = useState(Boolean(createCourseId));
   const [selectedCourseId, setSelectedCourseId] = useState(createCourseId);
   const [editingBatch, setEditingBatch] = useState<SchoolBatch | null>(null);
+  const [addingStudentToBatch, setAddingStudentToBatch] = useState<SchoolBatch | null>(null);
+  const [banner, setBanner] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const liveRate = Number(exchangeRate) > 0 ? Number(exchangeRate) : DEFAULT_EUR_TO_BDT_RATE;
 
   const filteredBatches = batches.filter((b) => {
     const matchStatus = statusFilter === "ALL" || b.status === statusFilter;
@@ -133,6 +149,21 @@ export default function BatchesClient({ initialBatches, courses, teachers }: Bat
         </div>
       </div>
 
+      {banner && (
+        <div
+          className={`p-3.5 rounded-2xl text-xs font-bold flex items-center justify-between ${
+            banner.type === "success"
+              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20"
+              : "bg-red-500/15 text-red-600 border border-red-500/20"
+          }`}
+        >
+          <span>{banner.text}</span>
+          <button onClick={() => setBanner(null)} className="text-xs font-black">
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* ── Batches List ── */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {filteredBatches.map((b) => {
@@ -202,28 +233,53 @@ export default function BatchesClient({ initialBatches, courses, teachers }: Bat
                 </div>
 
                 {/* Financial Summary Preview */}
-                <div className="flex justify-between items-center text-xs pt-2 border-t border-border/60">
-                  <span className="font-medium text-muted-foreground">Est. Collected: €{gross.toLocaleString()}</span>
-                  <span className="font-bold text-[#0F4C81]">Teacher: €{teacherEarn.toLocaleString()} · Coord: €{coordEarn.toLocaleString()}</span>
+                <div className="flex flex-wrap justify-between items-center gap-1 text-xs pt-2 border-t border-border/60">
+                  <span className="font-medium text-muted-foreground">
+                    {b.grossRevenueBdt !== undefined && b.grossRevenueBdt > 0
+                      ? `Collected: ৳${b.grossRevenueBdt.toLocaleString()} (€${Math.round(b.grossRevenueBdt / liveRate).toLocaleString()})`
+                      : `Est. Gross: ৳${Math.round(gross * liveRate).toLocaleString()} (€${gross.toLocaleString()})`}
+                  </span>
+                  <span className="font-bold text-[#0F4C81]">
+                    Teacher: ৳
+                    {(b.teacherPayableBdt !== undefined && (b.grossRevenueBdt || 0) > 0
+                      ? b.teacherPayableBdt
+                      : Math.round(teacherEarn * liveRate)
+                    ).toLocaleString()}{" "}
+                    · Coord: ৳
+                    {(b.coordinatorPayableBdt !== undefined && (b.grossRevenueBdt || 0) > 0
+                      ? b.coordinatorPayableBdt
+                      : Math.round(coordEarn * liveRate)
+                    ).toLocaleString()}
+                  </span>
                 </div>
               </div>
 
               {/* Actions Footer */}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-border/60">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Link
                     href={`/sccg/school/batches/${b.id}`}
                     className="px-3.5 py-1.5 rounded-xl bg-[#0F4C81] hover:bg-[#0D3F6D] text-white text-xs font-bold transition-all flex items-center gap-1"
                   >
                     Manage Batch <ArrowRight className="w-3.5 h-3.5" />
                   </Link>
+                  {enrolled < capacity && !["completed", "cancelled", "archived"].includes(b.status) && (
+                    <button
+                      type="button"
+                      onClick={() => setAddingStudentToBatch(b)}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all flex items-center gap-1 shadow-sm"
+                      title="Directly add student to this batch & adjust BDT/EUR payment + shares"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" /> Add Student
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setEditingBatch(b)}
-                    className="px-3.5 py-1.5 rounded-xl border border-[#0F4C81]/40 bg-[#0F4C81]/5 hover:bg-[#0F4C81]/15 text-[#0F4C81] text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm"
+                    className="px-3 py-1.5 rounded-xl border border-[#0F4C81]/40 bg-[#0F4C81]/5 hover:bg-[#0F4C81]/15 text-[#0F4C81] text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm"
                     title="Edit Batch & Instructor Info"
                   >
-                    <Edit className="w-3.5 h-3.5" /> Edit Batch
+                    <Edit className="w-3.5 h-3.5" /> Edit
                   </button>
                 </div>
 
@@ -675,6 +731,39 @@ export default function BatchesClient({ initialBatches, courses, teachers }: Bat
             </form>
           </div>
         </div>
+      )}
+
+      {/* ── Modal: Direct Add Student to Batch (with BDT/EUR Payment & Share Split) ── */}
+      {addingStudentToBatch && (
+        <StudentPaymentEnrollmentModal
+          mode="add"
+          batch={addingStudentToBatch}
+          course={courses.find((c) => c.id === addingStudentToBatch.courseId) || null}
+          existingClients={existingClients}
+          defaultExchangeRate={liveRate}
+          onClose={() => setAddingStudentToBatch(null)}
+          onSuccess={({ enrollment: created, message: msg }) => {
+            const targetBatchId = addingStudentToBatch.id;
+            setAddingStudentToBatch(null);
+            setBatches((prev) =>
+              prev.map((b) =>
+                b.id === targetBatchId
+                  ? {
+                      ...b,
+                      enrolledStudents: (b.enrolledStudents || 0) + 1,
+                      grossRevenueBdt:
+                        (b.grossRevenueBdt || 0) + Number(created?.amountPaidBdt || 0),
+                      teacherPayableBdt:
+                        (b.teacherPayableBdt || 0) + Number(created?.teacherShareBdt || 0),
+                      coordinatorPayableBdt:
+                        (b.coordinatorPayableBdt || 0) + Number(created?.coordinatorShareBdt || 0),
+                    }
+                  : b
+              )
+            );
+            setBanner({ type: "success", text: msg });
+          }}
+        />
       )}
     </div>
   );
